@@ -220,6 +220,8 @@ namespace game
 	WEAK symbol<int(const char* text, int maxChars, Font_s* font, float scale)> UI_TextWidth{0, 0x140492380};
 
 	WEAK symbol<const char*()> SEH_GetCurrentLanguageName{0x140339300, 0x1404745C0};
+	WEAK symbol<bool(const char* name, int* langIndex)> SEH_GetLanguageIndexForName{0x140339330, 0x1404745F0};
+	WEAK symbol<const char*(int langIndex)> SEH_GetLanguageName{0x1403393B0, 0x140474670};
 
 	WEAK symbol<void*(unsigned int size, unsigned int alignment, unsigned int type, int source)> PMem_AllocFromSource_NoDebug{0x1403775F0, 0x1404C7BA0};
 	WEAK symbol<void*(unsigned int size)> Hunk_AllocateTempMemoryHighInternal{0x140369D60, 0x1404B68B0};

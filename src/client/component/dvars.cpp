@@ -1,6 +1,7 @@
 #include <std_include.hpp>
 #include "loader/component_loader.hpp"
 #include "dvars.hpp"
+#include "localization.hpp"
 
 #include "game/game.hpp"
 
@@ -248,6 +249,15 @@ namespace dvars
 
 	game::dvar_t* dvar_register_int_stub(const char* name, int value, int min, int max, unsigned int flags)
 	{
+		if (name && std::string_view(name) == "loc_language")
+		{
+			const auto language = localization::get_language_index();
+			if (language && *language >= min && *language <= max)
+			{
+				value = *language;
+			}
+		}
+
 		auto* var = find_dvar(override::register_int_overrides, name);
 		if (var)
 		{
