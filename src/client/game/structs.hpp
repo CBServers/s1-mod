@@ -1322,11 +1322,22 @@ namespace game
 		unsigned short height;
 		unsigned short depth;
 		unsigned short numElements;
-		char pad3[4];
+		char pad3;
+		bool streamed;
+		char pad4[2];
 		void* pixelData;
 		//GfxImageLoadDef *loadDef;
 		uint64_t streams[4];
 		const char *name;
+	};
+
+	struct NetConstStrings
+	{
+		const char* name;
+		int stringType;
+		int sourceType;
+		unsigned int entryCount;
+		const char** stringList;
 	};
 
 	struct WeaponDef
@@ -1338,6 +1349,35 @@ namespace game
 		WeaponDef* weapDef;
 	}; // Incomplete
 
+	struct AnimationState
+	{
+		scr_string_t name;
+		scr_string_t notify;
+		float blendTime;
+		unsigned char flags;
+		unsigned char entryCount;
+		void* aimSet;
+		uint64_t* entries;
+		unsigned int* entryIndices;
+	};
+
+	static_assert(sizeof(AnimationState) == 40);
+
+	struct AnimationStateMachine
+	{
+		scr_string_t name;
+		unsigned short stateCount;
+		unsigned short aimSetCount;
+		AnimationState* states;
+		void* aimSets;
+	};
+
+	struct AnimationClass
+	{
+		const char* name;
+		AnimationStateMachine* stateMachine;
+	};
+
 	union XAssetHeader
 	{
 		void* data;
@@ -1348,6 +1388,7 @@ namespace game
 		StringTable* stringTable;
 		LuaFile* luaFile;
 		GfxImage* image;
+		AnimationClass* animClass;
 	};
 
 	struct XAsset

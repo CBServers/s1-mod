@@ -260,6 +260,18 @@ namespace network
 		return dvar;
 	}
 
+	utils::hook::detour data_checksum_hook;
+
+	// Servers refuse a client whose data tables differ from theirs, so the 2026 files report the original checksum
+	int data_checksum_stub()
+	{
+		constexpr auto original_checksum = 501526676;
+		constexpr auto steam_2026_checksum = -138949509;
+
+		const auto checksum = data_checksum_hook.invoke<int>();
+		return checksum == steam_2026_checksum ? original_checksum : checksum;
+	}
+
 	class component final : public component_interface
 	{
 	public:
@@ -305,6 +317,11 @@ namespace network
 
 				// ignore configstring mismatch
 				utils::hook::set<uint8_t>(0x140211610, 0xEB);
+
+				if (!game::environment::is_dedi())
+				{
+					data_checksum_hook.create(0x14013C780, data_checksum_stub);
+				}
 
 				// ignore dw handle in SV_PacketEvent
 				utils::hook::set<uint8_t>(0x140442F6D, 0xEB);

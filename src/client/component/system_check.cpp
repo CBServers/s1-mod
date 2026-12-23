@@ -61,6 +61,18 @@ namespace system_check
 				{"patch_common_zm_mp.ff", "DA16B546B7233BBC4F48E1E9084B49218CB9271904EA7120A0EB4CB8723C19CF"},
 			};
 
+			// The 2026 Steam update, told by small files since its patch_common_mp.ff has 3.9 GB
+			static std::unordered_map<std::string, std::string> steam_2026_zone_hashes =
+			{
+				{"patch_common_core_mp.ff", "83F57AE7F247B9F0ABDB0C26B925FDBA21F5351A32D612461901F4645DF15F92"},
+				{"patch_common_core_zm_mp.ff", "DF8DC8CD352832BA4A403C86CEF7AEB737AE1866542F804BB2A608008003DFD5"},
+			};
+
+			if (verify_hashes(steam_2026_zone_hashes))
+			{
+				return true;
+			}
+
 			return verify_hashes(mp_zone_hashes) && (game::environment::is_dedi() || verify_hashes(sp_zone_hashes));
 		}
 
