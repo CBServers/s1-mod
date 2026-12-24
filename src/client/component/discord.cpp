@@ -2,12 +2,16 @@
 #include "loader/component_loader.hpp"
 #include "game/game.hpp"
 
+#include "command.hpp"
 #include "console.hpp"
 #include "discord.hpp"
 #include "nat.hpp"
 #include "network.hpp"
 #include "party.hpp"
 #include "scheduler.hpp"
+#include "toast.hpp"
+
+#include "game/ui_scripting/execution.hpp"
 
 #include <utils/string.hpp>
 #include <utils/cryptography.hpp>
@@ -28,7 +32,22 @@ namespace discord
 
 		// Invite-driven joins wait here until the game is ready to act on a connect.
 		std::mutex pending_route_mutex;
-		std::optional<std::pair<std::string, std::string>> pending_route; // (token, address)
+
+		struct pending_join
+		{
+			std::string token;
+			std::string address;
+			bool play_online_pressed{};
+			std::optional<std::chrono::steady_clock::time_point> deadline{}; // armed once the menus are up
+			std::optional<std::chrono::steady_clock::time_point> idle_since{}; // title menu open, nothing going on
+		};
+
+		std::optional<pending_join> pending_route;
+
+		constexpr auto PLAY_ONLINE_COMMAND = "cb_play_online";
+		constexpr auto JOIN_ONLINE_TIMEOUT = 3min;
+		constexpr auto TITLE_SETTLE_TIME = 1s;
+		constexpr auto TITLE_CANCELLED_TIME = 2s;
 
 		// Set once the engine reaches the menu; connect/network are live only after this.
 		std::atomic_bool game_initialized{false};
@@ -209,25 +228,109 @@ namespace discord
 			return game_initialized.load() && game::Live_SyncOnlineDataFlags(0) == 0;
 		}
 
-		// Drains an invite-driven join, but only once join_ready() (routing mid-load crashes).
+		void press_play_online()
+		{
+			if (ui_scripting::get_title_menu() == ui_scripting::title_menu::idle)
+			{
+				console::info("Pressing Play Online for a pending join\n");
+				ui_scripting::press_play_online();
+			}
+		}
+
+		// At the title menu the online data never loads: the engine only fetches it once Play Online was pressed.
+		void bring_pending_join_online(std::unique_lock<std::mutex>& lock, const ui_scripting::title_menu title)
+		{
+			if (!ui_scripting::lui_running() || !game::Sys_IsDatabaseReady2()
+				|| (game::CL_IsCgameInitialized() && !game::VirtualLobby_Loaded()))
+			{
+				return;
+			}
+
+			auto& join = *pending_route;
+			const auto now = std::chrono::steady_clock::now();
+			if (!join.deadline)
+			{
+				join.deadline = now + JOIN_ONLINE_TIMEOUT;
+			}
+
+			if (now >= *join.deadline)
+			{
+				console::error("Join timed out waiting for online play (flags 0x%X, title menu %d)\n",
+					game::Live_SyncOnlineDataFlags(0), static_cast<int>(title));
+				pending_route.reset();
+				lock.unlock();
+
+				// As in nat.cpp: Com_Error would also restart the frontend LUI.
+				game::Com_SetErrorMessage("The game took too long to go online, so the join was cancelled. Press Join again.",
+					"MENU_ERROR");
+				game::LUI_OpenMenu(0, "error_popmenu", 1, 0, 0);
+				return;
+			}
+
+			if (title != ui_scripting::title_menu::idle)
+			{
+				join.idle_since.reset();
+				return;
+			}
+
+			if (!join.idle_since)
+			{
+				join.idle_since = now;
+			}
+
+			const auto idle = now - *join.idle_since;
+			if (join.play_online_pressed)
+			{
+				// Back here after the press: the player cancelled the sign-in or dismissed a notice.
+				if (idle >= TITLE_CANCELLED_TIME)
+				{
+					console::info("Join dropped: Play Online did not go through\n");
+					pending_route.reset();
+					toast::show("JOIN CANCELLED", "The game did not go online", "Press Join again to retry.");
+				}
+				return;
+			}
+
+			// Bit 0 is set until Steam is signed in; pressing before that only opens an error.
+			if (idle >= TITLE_SETTLE_TIME && (game::Live_SyncOnlineDataFlags(0) & 1) == 0)
+			{
+				join.play_online_pressed = true;
+				join.idle_since.reset();
+				command::execute(PLAY_ONLINE_COMMAND); // through the command buffer, inside the frame's error trap
+			}
+		}
+
+		// Drains an invite-driven join, but only once join_ready() (routing a mid-load invite too early crashes).
 		void process_pending_route()
 		{
-			if (!join_ready())
+			if (!game::environment::is_mp())
 			{
-				return; // engine still coming up; keep waiting
+				return;
 			}
 
-			std::optional<std::pair<std::string, std::string>> route;
+			std::unique_lock<std::mutex> lock(pending_route_mutex);
+			if (!pending_route)
 			{
-				std::lock_guard<std::mutex> lock(pending_route_mutex);
-				route = std::move(pending_route);
-				pending_route.reset();
+				return;
 			}
 
-			if (route)
+			const auto title = ui_scripting::lui_running() ? ui_scripting::get_title_menu() : ui_scripting::title_menu::closed;
+
+			// Let the title menu finish going online first, or its EULA and other notices would be skipped.
+			const auto going_online = title == ui_scripting::title_menu::signing_in
+				|| (pending_route->play_online_pressed && title != ui_scripting::title_menu::closed);
+
+			if (going_online || !join_ready())
 			{
-				route_join(route->first, route->second);
+				bring_pending_join_online(lock, title);
+				return;
 			}
+
+			const auto route = std::move(*pending_route);
+			pending_route.reset();
+			lock.unlock();
+
+			route_join(route.token, route.address);
 		}
 
 		void join_game(const char* join_secret)
@@ -499,7 +602,10 @@ namespace discord
 	void queue_join(const std::string& token, const std::string& address)
 	{
 		std::lock_guard<std::mutex> lock(pending_route_mutex);
-		pending_route = std::make_pair(token, address);
+
+		// A newer join takes over a sign-in that is already running.
+		const auto signing_in = pending_route && pending_route->play_online_pressed && !pending_route->idle_since;
+		pending_route = pending_join{token, address, signing_in};
 	}
 
 	void set_launcher_presence_owner(const bool launcher_owns)
@@ -532,6 +638,14 @@ namespace discord
 			{
 				game_initialized = true;
 			}, scheduler::pipeline::main);
+
+			if (game::environment::is_mp())
+			{
+				scheduler::once([]
+				{
+					command::add(PLAY_ONLINE_COMMAND, press_play_online);
+				}, scheduler::pipeline::main);
+			}
 
 			scheduler::loop(update_discord, scheduler::pipeline::main, 2s);
 
