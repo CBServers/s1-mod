@@ -256,7 +256,7 @@ namespace ui_scripting
 	arguments call_script_function(const function& function, const arguments& arguments)
 	{
 		const auto state = *game::hks::lua_state;
-		const auto top = state->m_apistack.top;
+		const auto offset = state->m_apistack.top - state->m_apistack.bottom; // the stack moves when it grows
 
 		push_value(function);
 		for (auto i = arguments.begin(); i != arguments.end(); ++i)
@@ -265,6 +265,7 @@ namespace ui_scripting
 		}
 
 		game::hks::vm_call_internal(state, static_cast<int>(arguments.size()), -1, 0);
+		const auto top = state->m_apistack.bottom + offset;
 		const auto args = get_return_values(top);
 		state->m_apistack.top = top;
 		return args;
