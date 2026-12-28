@@ -18,7 +18,8 @@ LeaveXboxLive = function(f5_arg0)
 	end
 end
 
-function LeaveLobby(a1)
+-- local, or it replaces the game's own LeaveLobby, which closes the private match lobby
+local function LeaveLobby(a1)
 	LUI.MarketingPanel.ClearViewedMessages({ LUI.MarketingLocation.CaC, LUI.MarketingLocation.PlayOnline,
 		LUI.MarketingLocation.CaO })
 	LeaveXboxLive()
