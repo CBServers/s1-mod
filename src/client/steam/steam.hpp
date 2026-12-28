@@ -60,6 +60,9 @@ namespace steam
 			int get_i_callback() const { return callback_; }
 			void set_i_callback(const int i_callback) { callback_ = i_callback; }
 
+			// The game only unregisters a callback that carries this flag.
+			void set_registered(const bool registered) { flags_ = static_cast<unsigned char>(registered ? flags_ | 1 : flags_ & ~1); }
+
 		protected:
 			~base() = default;
 

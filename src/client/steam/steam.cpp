@@ -21,12 +21,14 @@ namespace steam
 	{
 		std::lock_guard<std::recursive_mutex> _(mutex_);
 		handler->set_i_callback(callback);
+		handler->set_registered(true);
 		callback_list_.push_back(handler);
 	}
 
 	void callbacks::unregister_callback(base* handler)
 	{
 		std::lock_guard<std::recursive_mutex> _(mutex_);
+		handler->set_registered(false);
 		for (auto i = callback_list_.begin(); i != callback_list_.end();)
 		{
 			if (*i == handler)
@@ -82,8 +84,9 @@ namespace steam
 				result_handlers_[result.call]->run(result.data, false, result.call);
 			}
 
-			for (const auto& callback : callback_list_)
+			for (std::size_t i = 0; i < callback_list_.size(); ++i)
 			{
+				auto* callback = callback_list_[i];
 				if (callback && callback->get_i_callback() == result.type)
 				{
 					callback->run(result.data, false, 0);
