@@ -8,6 +8,7 @@ namespace steam
 	std::map<uint64_t, bool> callbacks::calls_;
 	std::map<uint64_t, callbacks::base*> callbacks::result_handlers_;
 	std::vector<callbacks::result> callbacks::results_;
+	std::vector<callbacks::result> callbacks::events_;
 	std::vector<callbacks::base*> callbacks::callback_list_;
 
 	uint64_t callbacks::register_call()
@@ -73,9 +74,35 @@ namespace steam
 		results_.emplace_back(result);
 	}
 
+	void callbacks::return_event(void* data, const int size, const int type)
+	{
+		std::lock_guard<std::recursive_mutex> _(mutex_);
+
+		result event{};
+		event.data = data;
+		event.size = size;
+		event.type = type;
+		events_.emplace_back(event);
+	}
+
 	void callbacks::run_callbacks()
 	{
 		std::lock_guard<std::recursive_mutex> _(mutex_);
+
+		for (const auto& event : std::exchange(events_, {}))
+		{
+			// By position: a handler may unregister others.
+			for (std::size_t i = 0; i < callback_list_.size(); ++i)
+			{
+				auto* handler = callback_list_[i];
+				if (handler->get_i_callback() == event.type && handler->get_callback_size_bytes() == event.size)
+				{
+					handler->run(event.data);
+				}
+			}
+
+			std::free(event.data);
+		}
 
 		for (const auto& result : results_)
 		{

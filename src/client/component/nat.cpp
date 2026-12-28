@@ -4,15 +4,20 @@
 
 #include "command.hpp"
 #include "console.hpp"
+#include "ipc.hpp"
 #include "nat.hpp"
 #include "network.hpp"
 #include "party.hpp"
+#include "party/follow.hpp"
+#include "party/native.hpp"
+#include "party/privacy.hpp"
 #include "scheduler.hpp"
 #include "toast.hpp"
 #include "upnp.hpp"
 
 #include "game/ui_scripting/execution.hpp"
 
+#include <utils/concurrency.hpp>
 #include <utils/cryptography.hpp>
 #include <utils/string.hpp>
 
@@ -30,15 +35,23 @@ namespace nat
 		game::dvar_t* nat_open_dvar{};
 		game::dvar_t* auto_open_dvar{};
 
-		constexpr auto JOINED_TOKEN_GRACE = 15s;
+		using party_privacy::level;
 
-		// All state below is touched only on the main thread, so no locking is needed.
-		bool hosting_enabled{}; // host opted in via nat_host; mirrored into the nat_open dvar
+		constexpr auto JOINED_TOKEN_GRACE = 15s;
+		constexpr auto AUTHORIZED_PEER_TTL = 30min; // a joiner may download content first
+		constexpr size_t MAX_AUTHORIZED_PEERS = 64;
+		constexpr auto REFUSED_GRACE = 2s; // for another address to confirm the token
+
+		// All state below is touched only on the main thread, unless it has a lock.
+		bool match_open{}; // without parties: the host's choice for this match
 		bool auto_open_applied{}; // nat_autoOpen fires once per match, so a later manual close sticks
-		std::string host_token{}; // non-empty while hosting
+		std::string host_token{}; // non-empty while friends can join; the same in the party and the matches we host
+		level token_level{level::closed}; // the loosest level host_token was offered at, a stricter one replaces it
+		std::string registered_token{}; // the host_token the rendezvous has heard of
 		std::string hosted_token{}; // last host_token, retained across a close so the match keeps its identity
 		std::string joined_token{}; // token of the punched session we joined; cleared when we leave
 		std::chrono::steady_clock::time_point joined_token_deadline{};
+		game::netadr_s joined_host{}; // where joined_token leads
 		std::string observed_public_endpoint{}; // our public endpoint, reflected by the rendezvous
 
 		struct punch_attempt
@@ -46,15 +59,28 @@ namespace nat
 			bool active = false;
 			bool joining = false; // true => we issue "connect" on success
 			bool connected = false;
+			bool expired = false; // joiner: the rendezvous doesn't know the token
 			std::string token{};
 			std::string fallback_address{}; // joiner-only: tried on timeout
 			std::vector<game::netadr_s> candidates{};
 			std::vector<game::netadr_s> rejected{}; // candidates that turned out to be our own game
+			path_callback on_path{}; // joiner: takes over from the usual connect
 			std::chrono::steady_clock::time_point deadline{};
 			std::chrono::steady_clock::time_point next_rendezvous_retry{}; // joiner: privJoin until candidates arrive
 		};
 
-		punch_attempt punch{};
+		punch_attempt punch{}; // we join someone
+		punch_attempt host_punch{}; // someone joins us, which can happen at the same time
+
+		// Players who proved they hold host_token.
+		struct authorized_peer
+		{
+			game::netadr_s address{};
+			std::chrono::steady_clock::time_point deadline{};
+		};
+
+		// The server asks too, when someone connects.
+		utils::concurrency::container<std::vector<authorized_peer>> authorized_peers;
 
 		// The rendezvous DNS result, resolved off-thread; guarded by rendezvous_mutex.
 		std::mutex rendezvous_mutex;
@@ -73,6 +99,65 @@ namespace nat
 		{
 			return game::environment::is_mp() && game::SV_Loaded() && is_in_match();
 		}
+
+		level offered_level()
+		{
+			if (native_party::is_enabled())
+			{
+				return party_privacy::get_level();
+			}
+
+			return is_hosting() && match_open ? level::friends_only : level::closed;
+		}
+
+		bool is_open_to_friends()
+		{
+			return offered_level() <= level::friends_only;
+		}
+
+		void authorize_peer(const game::netadr_s& address)
+		{
+			authorized_peers.access([&](std::vector<authorized_peer>& peers)
+			{
+				const auto now = std::chrono::steady_clock::now();
+				std::erase_if(peers, [&](const authorized_peer& peer)
+				{
+					return now >= peer.deadline || network::are_addresses_equal(peer.address, address);
+				});
+
+				if (peers.size() >= MAX_AUTHORIZED_PEERS)
+				{
+					peers.erase(peers.begin());
+				}
+
+				peers.push_back({address, now + AUTHORIZED_PEER_TTL});
+			});
+		}
+
+		bool is_authorized(const game::netadr_s& address)
+		{
+			return authorized_peers.access<bool>([&](const std::vector<authorized_peer>& peers)
+			{
+				const auto now = std::chrono::steady_clock::now();
+				return std::ranges::any_of(peers, [&](const authorized_peer& peer)
+				{
+					return now < peer.deadline && network::are_addresses_equal(peer.address, address);
+				});
+			});
+		}
+
+		// With parties a token is an invite, so a log someone shares must not hold one.
+		std::string for_log(const std::string& token)
+		{
+			return native_party::is_enabled() ? token.substr(0, 4) + ".." : token;
+		}
+
+		bool is_joinable()
+		{
+			return is_hosting() || (native_party::is_enabled() && native_party::is_leading_party());
+		}
+
+		void update_host_session();
 
 		// Blocking; async pipeline only.
 		std::string resolve_ipv4(const std::string& host)
@@ -252,13 +337,13 @@ namespace nat
 			return utils::string::dump_hex(std::string(reinterpret_cast<char*>(data), sizeof(data)), "");
 		}
 
-		void send_to_rendezvous(const std::string& command, const std::string& token)
+		bool send_to_rendezvous(const std::string& command, const std::string& token)
 		{
 			game::netadr_s addr{};
 			if (!get_rendezvous_server(addr))
 			{
 				console::warn("[nat] could not resolve rendezvous server\n");
-				return;
+				return false;
 			}
 
 			auto data = token;
@@ -273,6 +358,7 @@ namespace nat
 			}
 
 			network::send(addr, command, data);
+			return true;
 		}
 
 		// Punching a candidate carrying one of our own IPs acks our own punch and connects us to ourselves.
@@ -286,9 +372,9 @@ namespace nat
 					continue;
 				}
 
-				// Our own IP can never reach the peer, whatever the port.
+				// Another port on our IP is another game on this PC, or nobody.
 				const auto parsed = network::address_from_string(own);
-				if (network::is_ip_address(parsed) && network::is_ip_address(address) && !memcmp(parsed.ip, address.ip, 4))
+				if (network::are_addresses_equal(parsed, address))
 				{
 					return true;
 				}
@@ -307,28 +393,28 @@ namespace nat
 			return false;
 		}
 
-		bool is_rejected(const game::netadr_s& address)
+		bool is_rejected(const punch_attempt& attempt, const game::netadr_s& address)
 		{
-			return std::ranges::any_of(punch.rejected, [&](const game::netadr_s& rejected)
+			return std::ranges::any_of(attempt.rejected, [&](const game::netadr_s& rejected)
 			{
 				return network::are_addresses_equal(rejected, address);
 			});
 		}
 
-		void add_candidate(const game::netadr_s& address)
+		void add_candidate(punch_attempt& attempt, const game::netadr_s& address)
 		{
 			if (!network::is_ip_address(address))
 			{
 				return;
 			}
 
-			if (is_own_address(address) || is_rejected(address))
+			if (is_own_address(address) || is_rejected(attempt, address))
 			{
 				console::info("[nat] ignoring own-address candidate %s\n", network::address_to_string(address).data());
 				return;
 			}
 
-			for (const auto& existing : punch.candidates)
+			for (const auto& existing : attempt.candidates)
 			{
 				if (network::are_addresses_equal(existing, address))
 				{
@@ -336,53 +422,93 @@ namespace nat
 				}
 			}
 
-			punch.candidates.push_back(address);
+			attempt.candidates.push_back(address);
 		}
 
-		void send_punch_round()
+		void send_punch_round(const punch_attempt& attempt)
 		{
-			for (const auto& candidate : punch.candidates)
+			for (const auto& candidate : attempt.candidates)
 			{
-				network::send(candidate, "punch", punch.token);
+				network::send(candidate, "punch", attempt.token);
+			}
+
+			// The fallback has to prove the token too, or an invite only host refuses it.
+			if (native_party::is_enabled() && attempt.joining && !attempt.fallback_address.empty())
+			{
+				const auto fallback = network::address_from_string(attempt.fallback_address);
+				if (network::is_connectable_address(fallback) && !is_own_address(fallback))
+				{
+					network::send(fallback, "punch", attempt.token);
+				}
 			}
 		}
 
 		void issue_connect(const std::string& address)
 		{
-			console::info("[nat] connecting to %s\n", address.data());
-			// party::connect directly; skips a command-buffer round trip.
 			const auto target = network::address_from_string(address);
-			if (network::is_connectable_address(target))
-			{
-				party::connect(target);
-
-				// Adopt the host's token as our match identity only once we actually connect, so a
-				// punch that never lands can't mislabel the match we're still sitting in.
-				if (punch.joining)
-				{
-					joined_token = punch.token;
-					joined_token_deadline = std::chrono::steady_clock::now() + JOINED_TOKEN_GRACE;
-				}
-			}
-			else
+			if (!network::is_connectable_address(target))
 			{
 				console::error("[nat] refusing to connect to unconnectable address %s\n", address.data());
+				return;
+			}
+
+			if (punch.on_path)
+			{
+				const auto on_path = punch.on_path;
+				on_path(target);
+				return;
+			}
+
+			console::info("[nat] connecting to %s\n", address.data());
+			// party::connect directly; skips a command-buffer round trip.
+			party::connect(target);
+
+			// Adopt the host's token as our match identity only once we actually connect, so a
+			// punch that never lands can't mislabel the match we're still sitting in.
+			if (punch.joining)
+			{
+				adopt_session(punch.token);
 			}
 		}
 
 		// Opens the error popup the way the menu state switch does; Com_Error would also restart the frontend LUI.
-		void show_join_error()
+		void show_error_popup(const char* message)
 		{
-			constexpr auto message = "Could not reach the host. They may be on a restricted network (e.g. a mobile "
-				"hotspot). Ask them to host on home Wi-Fi, port-forward, or use a VPN like Radmin.";
-
-			console::error("[nat] %s\n", message);
 			ui_scripting::leave_menu("popup_acceptinginvite");
 			game::Com_SetErrorMessage(message, "MENU_ERROR");
 			game::LUI_OpenMenu(0, "error_popmenu", 1, 0, 0);
 		}
 
-		void feed_candidates(const std::vector<std::string>& candidate_strings)
+		void show_join_error()
+		{
+			if (native_party::is_enabled())
+			{
+				const auto* message = punch.expired
+					? "The party is closed, or you need a new invite."
+					: "Could not reach the party. The leader may be on a restricted network (e.g. a mobile hotspot).";
+
+				console::error("[nat] %s\n", message);
+				if (is_in_match())
+				{
+					toast::show("PARTY", "Could not join", message);
+				}
+				else
+				{
+					show_error_popup(message);
+				}
+				return;
+			}
+
+			const auto* message = punch.expired
+				? "That invite does not work. Try again in a moment, or ask for a new one."
+				: "Could not reach the host. They may be on a restricted network (e.g. a mobile "
+				"hotspot). Ask them to host on home Wi-Fi, port-forward, or use a VPN like Radmin.";
+
+			console::error("[nat] %s\n", message);
+			show_error_popup(message);
+		}
+
+		void feed_candidates(punch_attempt& attempt, const std::vector<std::string>& candidate_strings)
 		{
 			for (const auto& candidate : candidate_strings)
 			{
@@ -391,7 +517,7 @@ namespace nat
 					continue;
 				}
 
-				add_candidate(network::address_from_string(candidate));
+				add_candidate(attempt, network::address_from_string(candidate));
 			}
 		}
 
@@ -405,8 +531,11 @@ namespace nat
 				return;
 			}
 
+			// Loading a map can take longer than the grace period.
+			const auto is_loading = native_party::is_enabled() && party::is_connecting();
+
 			const auto now = std::chrono::steady_clock::now();
-			if (punch.active || is_in_match())
+			if (punch.active || is_loading || is_in_match())
 			{
 				joined_token_deadline = now + JOINED_TOKEN_GRACE;
 			}
@@ -416,9 +545,29 @@ namespace nat
 			}
 		}
 
+		// A party that has just opened is offered to friends right away, so the rendezvous has to know it by then.
+		void register_early()
+		{
+			static std::chrono::steady_clock::time_point next_try{};
+			const auto now = std::chrono::steady_clock::now();
+			if (native_party::is_enabled() && now >= next_try && is_joinable() && offered_level() != level::closed
+				&& (host_token.empty() || registered_token != host_token))
+			{
+				next_try = now + 1s;
+				update_host_session();
+			}
+		}
+
 		void punch_frame()
 		{
 			update_joined_session();
+			register_early();
+
+			if (host_punch.active)
+			{
+				host_punch.active = std::chrono::steady_clock::now() <= host_punch.deadline;
+				send_punch_round(host_punch);
+			}
 
 			if (!punch.active)
 			{
@@ -437,14 +586,15 @@ namespace nat
 			{
 				if (!punch.connected && punch.joining)
 				{
-					if (!punch.fallback_address.empty())
+					// Whoever leads a party has to confirm the token, or this would go round the party's privacy.
+					if (!punch.fallback_address.empty() && !native_party::is_enabled())
 					{
 						console::info("[nat] no direct path; trying fallback %s\n", punch.fallback_address.data());
 						issue_connect(punch.fallback_address);
 					}
 					else
 					{
-						console::warn("[nat] join failed for token=%s (no direct path)\n", punch.token.data());
+						console::warn("[nat] join failed for token=%s (no direct path)\n", for_log(punch.token).data());
 						show_join_error();
 					}
 				}
@@ -453,66 +603,89 @@ namespace nat
 				return;
 			}
 
-			send_punch_round();
+			send_punch_round(punch);
 		}
 
-		void set_hosting_enabled(bool enabled)
+		void apply_match_state()
 		{
-			hosting_enabled = enabled;
-			if (enabled)
+			static auto was_open = false;
+
+			const auto current = is_hosting() ? offered_level() : level::closed;
+			const auto open = current <= level::friends_only;
+			if (std::exchange(was_open, open) != open && nat_open_dvar)
 			{
-				auto_open_applied = true; // any open uses up this match's auto-open
+				game::Dvar_SetBool(nat_open_dvar, open);
+			}
+		}
+
+		void set_match_open(const bool open)
+		{
+			match_open = open;
+			auto_open_applied = true; // any choice uses up this match's auto-open, so a manual close isn't undone
+			if (open)
+			{
 				upnp::ensure_mapped(); // retry a startup mapping the router was too slow for
 			}
-
-			if (nat_open_dvar)
-			{
-				game::Dvar_SetBool(nat_open_dvar, enabled);
-			}
-
-			if (!enabled)
-			{
-				host_token.clear();
-				observed_public_endpoint.clear();
-			}
 		}
 
-		// is_hosting() excludes the frontend menu, where SV_Loaded is also true.
+		// One token for our party and the matches we host, so an invite outlives a match start or end.
 		void update_host_session()
 		{
+			// is_hosting() excludes the frontend menu, where SV_Loaded is also true.
 			if (!is_hosting())
 			{
 				// Left the match: the identity dies with it, unlike a mere close to friends.
 				hosted_token.clear();
 				auto_open_applied = false;
+				match_open = false;
 			}
-			else if (!hosting_enabled && !auto_open_applied && auto_open_dvar && auto_open_dvar->current.enabled)
+			else if (!is_open_to_friends() && !auto_open_applied && auto_open_dvar && auto_open_dvar->current.enabled)
 			{
 				// Opted in from the private match lobby's match settings before starting.
-				set_hosting_enabled(true);
+				set_match_open(true);
 				toast::show("OPEN TO FRIENDS", "Friends can now join this match.");
 			}
 
-			if (is_hosting() && hosting_enabled)
-			{
-				if (host_token.empty())
-				{
-					host_token = generate_token();
-					hosted_token = host_token;
-					console::info("[nat] opened private match to friends, token=%s\n", host_token.data());
-				}
+			apply_match_state();
 
-				send_to_rendezvous("privRegister", host_token); // register + keepalive
+			// Whoever saw the token under a looser level could still use it.
+			const auto current = offered_level();
+			if (!host_token.empty() && (current == level::closed || current > token_level))
+			{
+				console::info("[nat] %s, dropping token=%s\n", party_privacy::get_name(current), for_log(host_token).data());
+				host_token.clear();
+				registered_token.clear();
+				host_punch = {};
+				authorized_peers.access([](std::vector<authorized_peer>& peers) { peers.clear(); });
+				observed_public_endpoint.clear();
 			}
-			else if (hosting_enabled || !host_token.empty())
-			{
-				// Toggled off, match ended, or returned to menu: close + reset the toggle.
-				if (!host_token.empty())
-				{
-					console::info("[nat] closing private match, dropping token=%s\n", host_token.data());
-				}
 
-				set_hosting_enabled(false);
+			if (current == level::closed)
+			{
+				return;
+			}
+
+			if (host_token.empty())
+			{
+				host_token = generate_token();
+				token_level = current;
+				console::info("[nat] %s, token=%s\n", party_privacy::get_name(current), for_log(host_token).data());
+			}
+
+			token_level = std::min(token_level, current);
+			if (is_hosting())
+			{
+				hosted_token = host_token;
+			}
+
+			if (!is_joinable())
+			{
+				registered_token.clear();
+			}
+			else if (send_to_rendezvous("privRegister", host_token) // register + keepalive
+				&& std::exchange(registered_token, host_token) != host_token && native_party::is_enabled())
+			{
+				ipc::flush_presence();
 			}
 		}
 	}
@@ -546,35 +719,70 @@ namespace nat
 		return ip;
 	}
 
+	// Presence offers this to every friend, so not at a level that wants an invite.
 	std::string current_token()
 	{
-		return host_token;
+		return is_hosting() && is_open_to_friends() ? host_token : std::string{};
+	}
+
+	bool can_offer()
+	{
+		if (!native_party::is_enabled())
+		{
+			return is_hosting();
+		}
+
+		if (is_hosting())
+		{
+			return party::get_client_count() - party::get_bot_count() < *game::mp::svs_numclients;
+		}
+
+		return native_party::is_leading_party() && !party_privacy::is_full()
+			&& (native_party::is_menu_ready() || party_follow::is_on_dedicated_server());
+	}
+
+	std::string offered_token()
+	{
+		return can_offer() && registered_token == host_token ? host_token : std::string{};
+	}
+
+	bool accepts_join_requests()
+	{
+		if (native_party::is_enabled())
+		{
+			return offered_level() == level::invite_only && !offered_token().empty() && !party_follow::is_on_dedicated_server();
+		}
+
+		return is_hosting() && offered_level() >= level::invite_only;
 	}
 
 	bool can_open_to_friends()
 	{
-		return is_hosting() && !hosting_enabled;
+		return can_offer() && offered_level() == level::closed;
 	}
 
 	bool open_to_friends()
 	{
-		if (!is_hosting())
+		if (!can_offer())
 		{
 			return false;
 		}
 
-		if (!hosting_enabled)
+		// A repeated open-match must not re-run registration.
+		if (offered_level() == level::closed)
 		{
-			set_hosting_enabled(true);
+			if (native_party::is_enabled())
+			{
+				party_privacy::open_for_invite();
+			}
+			else
+			{
+				set_match_open(true);
+				update_host_session();
+			}
 		}
 
-		// A repeated open-match must not re-run registration; a toggle still waiting on its token registers now.
-		if (host_token.empty())
-		{
-			update_host_session();
-		}
-
-		return true;
+		return offered_level() != level::closed;
 	}
 
 	std::string hosted_session_token()
@@ -584,13 +792,59 @@ namespace nat
 
 	std::string joined_session_token()
 	{
+		// The party may have taken us from there to another match.
+		if (native_party::is_enabled() && party::get_target() != joined_host)
+		{
+			return {};
+		}
+
 		return joined_token;
+	}
+
+	void adopt_session(const std::string& token)
+	{
+		joined_token = token;
+		joined_host = party::get_target();
+		joined_token_deadline = std::chrono::steady_clock::now() + JOINED_TOKEN_GRACE;
+	}
+
+	bool is_hosting_match()
+	{
+		return is_hosting();
+	}
+
+	bool may_join(const game::netadr_s& from)
+	{
+		switch (offered_level())
+		{
+		case level::open:
+			return true;
+		case level::closed:
+			return false;
+		default:
+			return is_authorized(from);
+		}
+	}
+
+	std::string invite_token()
+	{
+		return host_token;
+	}
+
+	void apply_party_privacy()
+	{
+		if (offered_level() != level::closed)
+		{
+			upnp::ensure_mapped(); // retry a startup mapping the router was too slow for
+		}
+
+		update_host_session();
 	}
 
 	std::string get_host_endpoint()
 	{
-		// Gated on host_token so the advertised endpoint and join-secret token agree.
-		if (host_token.empty())
+		// Gated on the token so the advertised endpoint and join-secret token agree.
+		if (!is_joinable() || host_token.empty())
 		{
 			return {};
 		}
@@ -639,11 +893,11 @@ namespace nat
 		punch.connected = false;
 		punch.active = true;
 		punch.deadline = std::chrono::steady_clock::now() + 10s;
-		send_punch_round();
+		send_punch_round(punch);
 		return true;
 	}
 
-	void begin_join(const std::string& token, const std::string& fallback_address)
+	void begin_join(const std::string& token, const std::string& fallback_address, path_callback on_path)
 	{
 		joined_token.clear(); // re-adopted in issue_connect once the join actually lands
 		punch = punch_attempt{};
@@ -651,12 +905,22 @@ namespace nat
 		punch.joining = true;
 		punch.token = token;
 		punch.fallback_address = fallback_address;
+		punch.on_path = std::move(on_path);
 		punch.deadline = std::chrono::steady_clock::now() + 12s;
 		punch.next_rendezvous_retry = std::chrono::steady_clock::now() + 1s;
 
-		console::info("[nat] joining token=%s (fallback=%s)\n", token.data(),
+		console::info("[nat] joining token=%s (fallback=%s)\n", for_log(token).data(),
 			fallback_address.empty() ? "none" : fallback_address.data());
+		send_punch_round(punch);
 		send_to_rendezvous("privJoin", token);
+	}
+
+	void cancel_join()
+	{
+		if (punch.active && punch.joining)
+		{
+			punch = punch_attempt{};
+		}
 	}
 
 	class component final : public component_interface
@@ -676,7 +940,10 @@ namespace nat
 				rendezvous_port = game::Dvar_RegisterString("rendezvousServerPort", "20810",
 					game::DVAR_FLAG_NONE);
 				nat_open_dvar = game::Dvar_RegisterBool("nat_open", false, game::DVAR_FLAG_NONE);
-				auto_open_dvar = game::Dvar_RegisterBool("nat_autoOpen", false, game::DVAR_FLAG_NONE);
+				if (!native_party::is_enabled())
+				{
+					auto_open_dvar = game::Dvar_RegisterBool("nat_autoOpen", false, game::DVAR_FLAG_NONE);
+				}
 
 				game::netadr_s warm{};
 				get_rendezvous_server(warm); // kick the async DNS resolve so first use hits the cache
@@ -708,22 +975,21 @@ namespace nat
 				if (punch.active && punch.joining && punch.token == token)
 				{
 					// Joiner: feed the host's candidates into our active attempt.
-					feed_candidates(candidates);
-					send_punch_round();
+					feed_candidates(punch, candidates);
+					send_punch_round(punch);
 				}
 				else if (!host_token.empty() && token == host_token)
 				{
 					// Host: punch toward the joiner so our NAT opens (no connect); merge if already punching.
-					if (!punch.active || punch.joining)
+					if (!host_punch.active)
 					{
-						punch = punch_attempt{};
-						punch.active = true;
-						punch.joining = false;
-						punch.token = token;
+						host_punch = punch_attempt{};
+						host_punch.active = true;
+						host_punch.token = token;
 					}
-					punch.deadline = std::chrono::steady_clock::now() + 10s;
-					feed_candidates(candidates);
-					send_punch_round();
+					host_punch.deadline = std::chrono::steady_clock::now() + 10s;
+					feed_candidates(host_punch, candidates);
+					send_punch_round(host_punch);
 				}
 			});
 
@@ -733,30 +999,63 @@ namespace nat
 				if (punch.active && punch.joining)
 				{
 					// Session gone: fall straight to the direct path if we have one.
-					punch.deadline = std::chrono::steady_clock::now();
+					punch.expired = data == "expired";
+					const auto now = std::chrono::steady_clock::now();
+					punch.deadline = native_party::is_enabled() ? std::min(punch.deadline, now + REFUSED_GRACE) : now;
 				}
 			});
 
 			// Ack the observed source address, not the claimed one (symmetric NAT).
 			network::on("punch", [](const game::netadr_s& from, const std::string& token)
 			{
+				const auto is_ours = !host_token.empty() && token == host_token;
+				if (token.empty() || (!is_ours && token != punch.token))
+				{
+					network::send(from, "punchReject", token); // an ack would let a dropped token through
+					return;
+				}
+
 				network::send(from, "punchAck", token);
 
-				if (punch.active && punch.token == token)
+				if (is_ours)
 				{
-					add_candidate(from);
+					authorize_peer(from);
+				}
+
+				for (auto* attempt : {&punch, &host_punch})
+				{
+					if (attempt->active && attempt->token == token)
+					{
+						add_candidate(*attempt, from);
+					}
+				}
+			});
+
+			// Only changes the message: a stranger at one of the host's LAN addresses sends this too.
+			network::on("punchReject", [](const game::netadr_s&, const std::string& token)
+			{
+				if (punch.active && punch.joining && punch.token == token)
+				{
+					punch.expired = true;
 				}
 			});
 
 			network::on("punchAck", [](const game::netadr_s& from, const std::string& token)
 			{
+				if (host_punch.active && host_punch.token == token && !is_own_address(from))
+				{
+					host_punch.active = false;
+					console::info("[nat] host path open to %s\n", network::address_to_string(from).data());
+					return;
+				}
+
 				if (!punch.active || punch.token != token || punch.connected)
 				{
 					return;
 				}
 
 				// Candidates fed before the rendezvous reflected our endpoint slip past add_candidate.
-				if (is_own_address(from) || is_rejected(from))
+				if (is_own_address(from) || is_rejected(punch, from))
 				{
 					console::info("[nat] ignoring punchAck from own address %s\n", network::address_to_string(from).data());
 					return;
@@ -766,15 +1065,8 @@ namespace nat
 				punch.active = false;
 
 				const auto endpoint = network::address_to_string(from);
-				if (punch.joining)
-				{
-					console::info("[nat] direct path open to %s\n", endpoint.data());
-					issue_connect(endpoint);
-				}
-				else
-				{
-					console::info("[nat] host path open to %s\n", endpoint.data());
-				}
+				console::info("[nat] direct path open to %s\n", endpoint.data());
+				issue_connect(endpoint);
 			});
 
 			scheduler::loop(punch_frame, scheduler::pipeline::main, 250ms);
@@ -785,15 +1077,23 @@ namespace nat
 			// Toggle whether the current private match is open to friends.
 			command::add("nat_host", [](const command::params&)
 			{
+				if (native_party::is_enabled())
+				{
+					console::info("[nat] party privacy decides who can join, change it with MANAGE PARTY\n");
+					return;
+				}
+
 				if (!is_hosting())
 				{
 					console::warn("[nat] not hosting a match; cannot open to friends\n");
 					return;
 				}
 
-				set_hosting_enabled(!hosting_enabled);
-				update_host_session(); // mint the token now so presence and invites don't wait for the 5s tick
-				console::info("[nat] match is now %s to friends\n", hosting_enabled ? "OPEN" : "CLOSED");
+				set_match_open(!is_open_to_friends());
+				console::info("[nat] match is now %s to friends\n", is_open_to_friends() ? "OPEN" : "CLOSED");
+
+				// Mint the token and register with the rendezvous now instead of on the next 5s tick.
+				update_host_session();
 			});
 
 			// Manual join for debugging.

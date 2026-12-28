@@ -423,7 +423,6 @@ namespace server_list
 
 					game::netadr_s address{};
 					address.type = game::NA_IP;
-					address.localNetID = game::NS_CLIENT1;
 					std::memcpy(&address.ip[0], data.data() + i + 1, 4);
 					std::memcpy(&address.port, data.data() + i + 5, 2);
 

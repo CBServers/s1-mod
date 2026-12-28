@@ -6,6 +6,9 @@ namespace party
 
 	void connect(const game::netadr_s& target);
 
+	// Waiting for a server's answer, or on the way into it.
+	bool is_connecting();
+
 	void clear_sv_motd();
 	int server_client_count();
 
@@ -15,6 +18,9 @@ namespace party
 	// The connected server's hostname, but only for a public remote (dedicated) server we joined
 	// as a pure client; empty when in menu, hosting a listen server, or in a private match.
 	[[nodiscard]] std::string get_public_server_name();
+
+	// What a host with parties calls the match we joined, "" from anyone else.
+	[[nodiscard]] const std::string& get_match_id();
 
 	[[nodiscard]] int get_client_num_by_name(const std::string& name);
 

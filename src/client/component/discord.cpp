@@ -8,6 +8,9 @@
 #include "nat.hpp"
 #include "network.hpp"
 #include "party.hpp"
+#include "party/follow.hpp"
+#include "party/native.hpp"
+#include "party/privacy.hpp"
 #include "scheduler.hpp"
 #include "toast.hpp"
 
@@ -37,6 +40,7 @@ namespace discord
 		{
 			std::string token;
 			std::string address;
+			bool to_party{}; // the address is a party leader's, not a server's
 			bool play_online_pressed{};
 			std::optional<std::chrono::steady_clock::time_point> deadline{}; // armed once the menus are up
 			std::optional<std::chrono::steady_clock::time_point> idle_since{}; // title menu open, nothing going on
@@ -92,6 +96,12 @@ namespace discord
 			return !ip.empty() && port > 0;
 		}
 
+		bool is_in_match()
+		{
+			const auto* virtual_lobby = game::Dvar_FindVar("virtualLobbyActive");
+			return game::CL_IsCgameInitialized() && !(virtual_lobby && virtual_lobby->current.enabled == 1);
+		}
+
 		std::string get_join_address()
 		{
 			if (!game::CL_IsCgameInitialized())
@@ -100,7 +110,7 @@ namespace discord
 			}
 
 			// Host: our reachable endpoint, paired with a real token to hole-punch.
-			if (auto endpoint = nat::get_host_endpoint(); !endpoint.empty())
+			if (auto endpoint = nat::get_host_endpoint(); !endpoint.empty() && nat::is_hosting_match())
 			{
 				return endpoint;
 			}
@@ -114,11 +124,48 @@ namespace discord
 			return {};
 		}
 
+		// A host with parties tells its players this, everyone else in the match is in the same party.
+		bool is_party_match_id(const std::string& id)
+		{
+			return id.size() == 9 && id[0] == 'P' && id.find_first_not_of("0123456789ABCDEF", 1) == std::string::npos;
+		}
+
+		// The party's id in the menu, and in a match its host's. "" where the match has none.
+		std::string get_party_match_id()
+		{
+			if (!party_privacy::is_available() || party_follow::is_on_dedicated_server())
+			{
+				return {};
+			}
+
+			if (is_in_match() && !nat::is_hosting_match())
+			{
+				const auto& host_id = party::get_match_id();
+				if (is_party_match_id(host_id))
+				{
+					return host_id;
+				}
+
+				// A released host knows the match by our token.
+				if (!nat::joined_session_token().empty())
+				{
+					return {};
+				}
+			}
+
+			return native_party::get_party_id();
+		}
+
 		// Identity of the match we're in, derived so the host and every joiner land on the same value.
 		// Private matches key on the punch token, public dedis on the address all clients already agree
 		// on. The joined token precedes the address so a punched host is never mistaken for a dedi.
 		std::string get_match_id()
 		{
+			if (auto party_id = get_party_match_id(); !party_id.empty())
+			{
+				return party_id;
+			}
+
 			if (!game::CL_IsCgameInitialized())
 			{
 				return {};
@@ -164,6 +211,42 @@ namespace discord
 			}
 
 			return secret;
+		}
+
+		join_transport make_nat_transport(const std::string& token, const std::string& address)
+		{
+			join_transport transport{};
+			transport.is_nat = true;
+			transport.token = token;
+			nat::get_rendezvous(transport.rendezvous_host, transport.rendezvous_port);
+			split_address(address, transport.fallback_ip, transport.fallback_port);
+			return transport;
+		}
+
+		// The party we lead or the match we host, by the same token.
+		std::optional<join_transport> get_party_transport()
+		{
+			const auto token = nat::offered_token();
+			return token.empty() ? std::nullopt : std::make_optional(make_nat_transport(token, nat::get_host_endpoint()));
+		}
+
+		std::optional<join_transport> get_match_transport()
+		{
+			const auto address = get_join_address();
+			if (address.empty())
+			{
+				return std::nullopt;
+			}
+
+			if (const auto token = nat::current_token(); !token.empty())
+			{
+				// Hosting: NAT punch with the reachable endpoint as fallback.
+				return make_nat_transport(token, address);
+			}
+
+			// Directly reachable public server: advertise it as a direct connect.
+			join_transport transport{};
+			return split_address(address, transport.ip, transport.port) ? std::make_optional(transport) : std::nullopt;
 		}
 
 		bool parse_join_secret(const std::string& secret, std::string& token, std::string& address)
@@ -320,7 +403,10 @@ namespace discord
 			const auto going_online = title == ui_scripting::title_menu::signing_in
 				|| (pending_route->play_online_pressed && title != ui_scripting::title_menu::closed);
 
-			if (going_online || !join_ready())
+			const auto asks_leader = native_party::is_enabled() && (pending_route->to_party || pending_route->token.size() > 1);
+			const auto party_is_busy = asks_leader && native_party::is_engine_joining();
+			const auto at_title = asks_leader && title == ui_scripting::title_menu::idle; // the lobby is not loaded there
+			if (going_online || at_title || party_is_busy || !join_ready())
 			{
 				bring_pending_join_online(lock, title);
 				return;
@@ -330,7 +416,34 @@ namespace discord
 			pending_route.reset();
 			lock.unlock();
 
+			if (asks_leader)
+			{
+				native_party::join_for_launcher(route.token, route.address);
+				return;
+			}
+
 			route_join(route.token, route.address);
+		}
+
+		void queue_pending_join(pending_join join)
+		{
+			std::lock_guard<std::mutex> lock(pending_route_mutex);
+
+			// A newer join takes over a sign-in that is already running.
+			join.play_online_pressed = pending_route && pending_route->play_online_pressed && !pending_route->idle_since;
+			pending_route = std::move(join);
+		}
+
+		// Exo Zombies plays a two minute film before its first menu, and a party can only be joined there.
+		void skip_zombies_intro()
+		{
+			if (native_party::is_enabled())
+			{
+				scheduler::once([]
+				{
+					command::execute("set ui_zm_skip_intro 1");
+				}, scheduler::pipeline::main);
+			}
 		}
 
 		void join_game(const char* join_secret)
@@ -465,7 +578,8 @@ namespace discord
 				}
 
 				// Join secret: an open private match (hole-punch) OR a directly reachable server.
-				const auto join_address = get_join_address();
+				const auto is_closed = nat::is_hosting_match() && nat::current_token().empty();
+				const auto join_address = is_closed ? std::string{} : get_join_address();
 				join_secret_storage = make_join_secret(join_address);
 
 				if (!join_secret_storage.empty())
@@ -519,10 +633,30 @@ namespace discord
 		// Always reported (even at the menu) so the launcher knows which play mode is running.
 		state.mode = get_current_mode();
 
-		auto* vl = game::Dvar_FindVar("virtualLobbyActive");
-		state.in_game = game::CL_IsCgameInitialized() && !(vl && vl->current.enabled == 1);
+		const auto has_party = party_privacy::is_available();
+		if (has_party)
+		{
+			if (const auto level = party_privacy::menu::get_level(); level >= 0)
+			{
+				state.party_privacy = {party_privacy::get_id(static_cast<party_privacy::level>(level)), party_privacy::menu::can_edit()};
+			}
+		}
+
+		state.in_game = is_in_match();
 		if (!state.in_game)
 		{
+			if (has_party)
+			{
+				state.openable = nat::accepts_join_requests();
+				state.match_id = get_match_id();
+			}
+
+			if (!state.match_id.empty())
+			{
+				state.players = party_privacy::count_players();
+				state.max_players = std::max(party_privacy::menu::get_limit(), 0);
+			}
+
 			return state; // menu => empty map
 		}
 
@@ -549,7 +683,7 @@ namespace discord
 			                 : truncate(strip_colors(game::UI_GetGameTypeDisplayName(gametype.data())), 128);
 		state.gametype_raw = truncate(gametype, 64);
 		state.server_name = truncate(strip_colors(party::get_public_server_name()), 128);
-		state.openable = nat::can_open_to_friends();
+		state.openable = nat::accepts_join_requests();
 
 		const auto* max_clients_dvar = game::Dvar_FindVar("sv_maxclients");
 		const auto max_clients = max_clients_dvar ? max_clients_dvar->current.integer : 0;
@@ -569,43 +703,47 @@ namespace discord
 		return state;
 	}
 
-	std::optional<join_transport> get_join_transport()
+	join_offer get_join_offer()
 	{
-		const auto address = get_join_address();
-		if (address.empty())
+		join_offer offer{};
+		if (!party_privacy::is_available())
 		{
-			return std::nullopt;
+			offer.join = get_match_transport();
+			return offer;
 		}
 
-		const auto token = nat::current_token();
-
-		join_transport transport{};
-		if (token.empty())
+		auto party = get_party_transport();
+		if (party_follow::is_on_dedicated_server())
 		{
-			// Directly reachable public server: advertise it as a direct connect.
-			if (!split_address(address, transport.ip, transport.port))
-			{
-				return std::nullopt;
-			}
-			transport.is_nat = false;
-			return transport;
+			// Joins go to the server, whoever is invited comes into the party and follows it there.
+			offer.join = get_match_transport();
+			offer.invite = std::move(party);
+			return offer;
 		}
 
-		// Hosting: NAT punch with the reachable endpoint as fallback.
-		transport.is_nat = true;
-		transport.token = token;
-		nat::get_rendezvous(transport.rendezvous_host, transport.rendezvous_port);
-		split_address(address, transport.fallback_ip, transport.fallback_port);
-		return transport;
+		const auto needs_invite = party_privacy::get_level() > party_privacy::level::friends_only;
+		(needs_invite ? offer.invite : offer.join) = std::move(party);
+		offer.direct_join = offer.join.has_value();
+		return offer;
 	}
 
 	void queue_join(const std::string& token, const std::string& address)
 	{
-		std::lock_guard<std::mutex> lock(pending_route_mutex);
+		queue_pending_join({token, address});
+		if (token.size() > 1)
+		{
+			skip_zombies_intro();
+		}
+	}
 
-		// A newer join takes over a sign-in that is already running.
-		const auto signing_in = pending_route && pending_route->play_online_pressed && !pending_route->idle_since;
-		pending_route = pending_join{token, address, signing_in};
+	void queue_party_join(const std::string& token, const std::string& address)
+	{
+		pending_join join{};
+		join.token = token;
+		join.address = address;
+		join.to_party = true;
+		queue_pending_join(std::move(join));
+		skip_zombies_intro();
 	}
 
 	void set_launcher_presence_owner(const bool launcher_owns)

@@ -6,6 +6,10 @@
 #include "discord.hpp"
 #include "friends.hpp"
 #include "nat.hpp"
+#include "party/native.hpp"
+#include "network.hpp"
+#include "party/privacy.hpp"
+#include "party/relaunch.hpp"
 #include "scheduler.hpp"
 #include "toast.hpp"
 
@@ -56,11 +60,16 @@ namespace ipc
 
 			doc.AddMember(rapidjson::StringRef("type"), rapidjson::StringRef("presence"), allocator);
 
-			const auto add = [&](const char* key, const std::string& value)
+			const auto add_to = [&](rapidjson::Value& object, const char* key, const std::string& value)
 			{
 				rapidjson::Value json_value;
 				json_value.SetString(value.data(), static_cast<rapidjson::SizeType>(value.size()), allocator);
-				doc.AddMember(rapidjson::StringRef(key), json_value, allocator);
+				object.AddMember(rapidjson::StringRef(key), json_value, allocator);
+			};
+
+			const auto add = [&](const char* key, const std::string& value)
+			{
+				add_to(doc, key, value);
 			};
 
 			add("map", state.mapname);
@@ -74,40 +83,57 @@ namespace ipc
 			doc.AddMember(rapidjson::StringRef("maxPlayers"), state.max_players, allocator);
 			doc.AddMember(rapidjson::StringRef("openable"), state.openable, allocator);
 
-			// Optional join transport: omitted when not joinable.
-			if (const auto transport = discord::get_join_transport())
+			if (state.party_privacy)
 			{
-				const auto obj_str = [&](rapidjson::Value& obj, const char* key, const std::string& value)
+				rapidjson::Value setting(rapidjson::kObjectType);
+				add_to(setting, "level", state.party_privacy->level);
+				setting.AddMember(rapidjson::StringRef("canChange"), state.party_privacy->can_change, allocator);
+				doc.AddMember(rapidjson::StringRef("partyPrivacy"), setting, allocator);
+			}
+
+			// Omitted when not joinable.
+			const auto add_transport = [&](const char* key, const std::optional<discord::join_transport>& transport)
+			{
+				if (!transport)
 				{
-					rapidjson::Value v;
-					v.SetString(value.data(), static_cast<rapidjson::SizeType>(value.size()), allocator);
-					obj.AddMember(rapidjson::StringRef(key), v, allocator);
-				};
+					return;
+				}
 
 				rapidjson::Value t(rapidjson::kObjectType);
 				if (transport->is_nat)
 				{
-					obj_str(t, "kind", "nat");
-					obj_str(t, "token", transport->token);
+					add_to(t, "kind", "nat");
+					add_to(t, "token", transport->token);
 
 					rapidjson::Value rv(rapidjson::kObjectType);
-					obj_str(rv, "host", transport->rendezvous_host);
+					add_to(rv, "host", transport->rendezvous_host);
 					rv.AddMember(rapidjson::StringRef("port"), transport->rendezvous_port, allocator);
 					t.AddMember(rapidjson::StringRef("rendezvous"), rv, allocator);
 
-					rapidjson::Value fb(rapidjson::kObjectType);
-					obj_str(fb, "ip", transport->fallback_ip);
-					fb.AddMember(rapidjson::StringRef("port"), transport->fallback_port, allocator);
-					t.AddMember(rapidjson::StringRef("fallback"), fb, allocator);
+					if (!transport->fallback_ip.empty())
+					{
+						rapidjson::Value fb(rapidjson::kObjectType);
+						add_to(fb, "ip", transport->fallback_ip);
+						fb.AddMember(rapidjson::StringRef("port"), transport->fallback_port, allocator);
+						t.AddMember(rapidjson::StringRef("fallback"), fb, allocator);
+					}
 				}
 				else
 				{
-					obj_str(t, "kind", "direct");
-					obj_str(t, "ip", transport->ip);
+					add_to(t, "kind", "direct");
+					add_to(t, "ip", transport->ip);
 					t.AddMember(rapidjson::StringRef("port"), transport->port, allocator);
 				}
 
-				doc.AddMember(rapidjson::StringRef("transport"), t, allocator);
+				doc.AddMember(rapidjson::StringRef(key), t, allocator);
+			};
+
+			const auto offer = discord::get_join_offer();
+			add_transport("transport", offer.join);
+			add_transport("inviteTransport", offer.invite);
+			if (offer.direct_join)
+			{
+				doc.AddMember(rapidjson::StringRef("directJoin"), *offer.direct_join, allocator);
 			}
 
 			rapidjson::StringBuffer buffer;
@@ -118,7 +144,7 @@ namespace ipc
 		}
 
 		// Runs on the main pipeline (touches game state). Throttled to changes in presence.
-		void send_presence()
+		void stream_presence()
 		{
 			static std::string last_sent;
 
@@ -241,18 +267,75 @@ namespace ipc
 			}
 			else
 			{
-				toast::show("JOIN REQUEST", from + " wants to join", "Approve in CB Launcher to open your match");
+				toast::show("JOIN REQUEST", from + " wants to join", native_party::is_enabled()
+					? "Approve in CB Launcher" : "Approve in CB Launcher to open your match");
 			}
 		}
 
-		// Launcher-approved knock/invite: open the match, ack, and push the transport immediately.
+		void send_ack(const char* type, const std::string& id, const bool accepted)
+		{
+			// Through rapidjson so a hostile/odd id can't splice or break the line protocol.
+			rapidjson::Document ack;
+			ack.SetObject();
+			auto& allocator = ack.GetAllocator();
+			ack.AddMember(rapidjson::StringRef("type"), rapidjson::StringRef(type), allocator);
+			rapidjson::Value id_value;
+			id_value.SetString(id.data(), static_cast<rapidjson::SizeType>(id.size()), allocator);
+			ack.AddMember(rapidjson::StringRef("id"), id_value, allocator);
+			ack.AddMember(rapidjson::StringRef("accepted"), accepted, allocator);
+
+			rapidjson::StringBuffer buffer;
+			rapidjson::Writer<rapidjson::StringBuffer> writer(buffer);
+			ack.Accept(writer);
+			enqueue(std::string(buffer.GetString(), buffer.GetSize()) + "\n");
+		}
+
+		bool is_valid_id(const std::string& id)
+		{
+			return !id.empty() && id.size() <= 64 && std::ranges::all_of(id, [](const char c)
+			{
+				return std::isalnum(static_cast<unsigned char>(c)) || c == '-';
+			});
+		}
+
+		// The launcher believes the presence, so that goes out before the answer.
+		void handle_set_party_privacy(const rapidjson::Value& doc)
+		{
+			const auto id = jstr(doc, "id");
+			if (!native_party::is_enabled() || !is_valid_id(id))
+			{
+				return;
+			}
+
+			scheduler::once([id, level = party_privacy::find_level(jstr(doc, "level"))]
+			{
+				const auto accepted = level && party_privacy::is_available() && party_privacy::menu::can_edit();
+				if (accepted)
+				{
+					party_privacy::set_level(*level);
+				}
+
+				send_presence();
+				send_ack("party-privacy-ack", id, accepted);
+			}, scheduler::pipeline::main);
+		}
+
+		// Launcher-approved knock/invite: open as far as that needs, ack, and push the transport immediately.
 		void handle_open_match()
 		{
 			scheduler::once([]
 			{
 				const auto was_closed = nat::can_open_to_friends();
 				const auto opened = nat::open_to_friends();
-				enqueue(std::string(R"({"type":"open-match-ack","opened":)") + (opened ? "true" : "false") + "}\n");
+				const auto ack = std::string(R"({"type":"open-match-ack","opened":)") + (opened ? "true" : "false") + "}\n";
+				if (native_party::is_enabled())
+				{
+					send_presence();
+					enqueue(ack);
+					return;
+				}
+
+				enqueue(ack);
 				send_presence();
 
 				if (was_closed && opened)
@@ -262,11 +345,21 @@ namespace ipc
 			}, scheduler::pipeline::main);
 		}
 
+		std::string read_endpoint(const rapidjson::Value& value)
+		{
+			const auto ip = jstr(value, "ip");
+			const auto port = jint(value, "port");
+			return !ip.empty() && port > 0 ? ip + ":" + std::to_string(port) : std::string{};
+		}
+
+		std::string read_fallback(const rapidjson::Value& transport)
+		{
+			return transport.HasMember("fallback") && transport["fallback"].IsObject() ? read_endpoint(transport["fallback"]) : std::string{};
+		}
+
 		// Accepting an invite for a running game: route the transport (data, never a console string), then ack.
 		void handle_connect(const rapidjson::Value& doc)
 		{
-			const auto id = jstr(doc, "id");
-
 			std::string token = "-";
 			std::string address;
 
@@ -276,26 +369,12 @@ namespace ipc
 				const auto kind = jstr(t, "kind");
 				if (kind == "direct")
 				{
-					const auto ip = jstr(t, "ip");
-					const auto port = jint(t, "port");
-					if (!ip.empty() && port > 0)
-					{
-						address = ip + ":" + std::to_string(port);
-					}
+					address = read_endpoint(t);
 				}
 				else if (kind == "nat")
 				{
 					token = jstr(t, "token");
-					if (t.HasMember("fallback") && t["fallback"].IsObject())
-					{
-						const auto& fb = t["fallback"];
-						const auto ip = jstr(fb, "ip");
-						const auto port = jint(fb, "port");
-						if (!ip.empty() && port > 0)
-						{
-							address = ip + ":" + std::to_string(port);
-						}
-					}
+					address = read_fallback(t);
 				}
 			}
 
@@ -306,20 +385,59 @@ namespace ipc
 				discord::queue_join(token, address);
 			}
 
-			// Through rapidjson so a hostile/odd id can't splice or break the line protocol.
-			rapidjson::Document ack;
-			ack.SetObject();
-			auto& allocator = ack.GetAllocator();
-			ack.AddMember(rapidjson::StringRef("type"), rapidjson::StringRef("connect-ack"), allocator);
-			rapidjson::Value id_value;
-			id_value.SetString(id.data(), static_cast<rapidjson::SizeType>(id.size()), allocator);
-			ack.AddMember(rapidjson::StringRef("id"), id_value, allocator);
-			ack.AddMember(rapidjson::StringRef("accepted"), accepted, allocator);
+			send_ack("connect-ack", jstr(doc, "id"), accepted);
+		}
 
-			rapidjson::StringBuffer buffer;
-			rapidjson::Writer<rapidjson::StringBuffer> writer(buffer);
-			ack.Accept(writer);
-			enqueue(std::string(buffer.GetString(), buffer.GetSize()) + "\n");
+		// Arrives before the engine is unpacked, so none of its functions may be used here.
+		bool is_usable_endpoint(const std::string& endpoint)
+		{
+			const auto separator = endpoint.rfind(':');
+			if (separator == std::string::npos)
+			{
+				return false;
+			}
+
+			game::netadr_s address{};
+			address.type = game::NA_IP;
+			const auto port = std::atoi(endpoint.data() + separator + 1);
+			if (inet_pton(AF_INET, endpoint.substr(0, separator).data(), address.ip) != 1 || port > std::numeric_limits<uint16_t>::max())
+			{
+				return false;
+			}
+
+			address.port = htons(static_cast<uint16_t>(port));
+			return network::is_connectable_address(address);
+		}
+
+		// The launcher restarted us for a party in this mode; the join waits until the menu is ready.
+		void handle_party_join(const rapidjson::Value& doc)
+		{
+			static std::string last_id; // io thread only
+
+			const auto id = jstr(doc, "id");
+			if (!is_valid_id(id))
+			{
+				return;
+			}
+
+			std::string token;
+			std::string address;
+			if (doc.HasMember("party") && doc["party"].IsObject())
+			{
+				const auto& party = doc["party"];
+				const auto is_nat = jstr(party, "kind") == "nat";
+				token = is_nat ? jstr(party, "token") : "";
+				address = is_nat ? read_fallback(party) : jstr(party, "kind") == "direct" ? read_endpoint(party) : "";
+			}
+
+			const auto accepted = native_party::is_enabled() && (native_party::is_token(token) || (token.empty() && is_usable_endpoint(address)));
+			if (accepted && id != last_id)
+			{
+				last_id = id;
+				discord::queue_party_join(token, address);
+			}
+
+			send_ack("party-join-ack", id, accepted);
 		}
 
 		// Launcher->client messages: hello-ack and presence-owner carry the ownership signal; connect joins.
@@ -361,6 +479,18 @@ namespace ipc
 			else if (type == "open-match")
 			{
 				handle_open_match();
+			}
+			else if (type == "set-party-privacy")
+			{
+				handle_set_party_privacy(doc);
+			}
+			else if (type == "party-relaunch-ack")
+			{
+				party_relaunch::handle_ack(jstr(doc, "id"), jbool(doc, "accepted"), jstr(doc, "reason"));
+			}
+			else if (type == "party-join")
+			{
+				handle_party_join(doc);
 			}
 		}
 
@@ -486,11 +616,16 @@ namespace ipc
 		}
 	}
 
-	void send_message(std::string line)
+	bool is_connected()
+	{
+		return pipe_connected;
+	}
+
+	bool send_message(std::string line)
 	{
 		if (!pipe_connected)
 		{
-			return;
+			return false;
 		}
 
 		if (line.empty() || line.back() != '\n')
@@ -499,6 +634,12 @@ namespace ipc
 		}
 
 		enqueue(std::move(line));
+		return true;
+	}
+
+	void send_presence()
+	{
+		stream_presence();
 	}
 
 	void flush_presence()

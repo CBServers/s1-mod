@@ -8,6 +8,7 @@
 #include "dvars.hpp"
 #include "ipc.hpp"
 #include "nat.hpp"
+#include "party/native.hpp"
 #include "scheduler.hpp"
 #include "toast.hpp"
 
@@ -28,6 +29,8 @@ namespace friends
 		constexpr auto NATIVE_STORED_XUID = 0x14BB35F18;
 		constexpr auto NATIVE_LIST_INITIALIZED = 0x14B5AEEF8;
 		constexpr auto NATIVE_REFRESH = 0x1404D2920;
+
+		constexpr auto INVITE_TIMEOUT = 10s;
 
 		struct store
 		{
@@ -82,7 +85,7 @@ namespace friends
 			{
 				if (record.same_match)
 				{
-					return "In your match";
+					return record.map.empty() ? "In your party" : "In your match";
 				}
 
 				if (record.mode == "sp")
@@ -149,7 +152,33 @@ namespace friends
 		// Invites only deliver when our own match is reachable, or is a closed hosted match the invite will open.
 		bool can_invite(const friend_record& record)
 		{
-			return !record.same_match && (discord::get_join_transport().has_value() || nat::can_open_to_friends());
+			const auto offer = discord::get_join_offer();
+			return !record.same_match && (offer.join || offer.invite || nat::can_open_to_friends());
+		}
+
+		// The launcher invites to what the presence offers, so a closed party opens first.
+		void send_party_invite(const std::string& message)
+		{
+			nat::open_to_friends();
+
+			scheduler::schedule([message, deadline = std::chrono::steady_clock::now() + INVITE_TIMEOUT]
+			{
+				if (nat::can_offer() ? !nat::offered_token().empty() : discord::get_join_offer().join.has_value())
+				{
+					ipc::send_presence();
+					ipc::send_message(message);
+					return scheduler::cond_end;
+				}
+
+				if (std::chrono::steady_clock::now() < deadline)
+				{
+					return scheduler::cond_continue;
+				}
+
+				console::warn("[friends] invite not sent, the party is not reachable\n");
+				toast::show("PARTY", "Invite not sent", "Your party can't be reached right now");
+				return scheduler::cond_end;
+			}, scheduler::pipeline::main, 100ms);
 		}
 
 		// Main thread. Commits a pending snapshot, then rebuilds the native list from the proxy in one walk.
@@ -242,17 +271,28 @@ namespace friends
 				return false;
 			}
 
-			const auto opens_match = nat::can_open_to_friends() && nat::open_to_friends();
-			if (opens_match)
+			console::info("[friends] invite requested for '%s'\n", record.name.data());
+
+			const auto invite = json_line("invite", record.id);
+			auto opens_match = nat::can_open_to_friends();
+			if (native_party::is_enabled())
 			{
-				ipc::flush_presence();
+				send_party_invite(invite);
+			}
+			else
+			{
+				opens_match = opens_match && nat::open_to_friends();
+				if (opens_match)
+				{
+					ipc::flush_presence();
+				}
+
+				ipc::send_message(invite);
 			}
 
-			console::info("[friends] invite requested for '%s'\n", record.name.data());
-			ipc::send_message(json_line("invite", record.id));
-
 			const auto name = toast::sanitize_name(record.name);
-			toast::show("INVITE SENT", name.empty() ? "your friend" : name, opens_match ? "Match is now open to friends." : "");
+			const auto* opened = native_party::is_enabled() ? "Your party is now invite only." : "Match is now open to friends.";
+			toast::show("INVITE SENT", name.empty() ? "your friend" : name, opens_match ? opened : "");
 			return true;
 		}
 

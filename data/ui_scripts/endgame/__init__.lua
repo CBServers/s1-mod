@@ -31,8 +31,18 @@ local f0_local4 = function(f5_arg0)
 	return Engine.GetOnlineGame()
 end
 
+local IsPartyWithOthers = function()
+	return Lobby.IsInPrivateParty() and not Lobby.IsAloneInPrivateParty()
+end
+
 local f0_local5 = function(f6_arg0)
-	if f0_local4(f6_arg0) then
+	if f0_local4(f6_arg0) and IsPartyWithOthers() then
+		-- leave the lobby only, the party stays; private match has to be off before the menu loads
+		Engine.ExecFirstClient("xstopparty")
+		Engine.SetDvarBool("xblive_privatematch", false)
+		Engine.ExecFirstClient("disconnect")
+		Engine.ExecFirstClient("onlinegame 1")
+	elseif f0_local4(f6_arg0) then
 		Engine.ExecFirstClient("xstopprivateparty")
 		Engine.ExecFirstClient("disconnect")
 		Engine.ExecFirstClient("xblive_privatematch 0")
@@ -79,6 +89,10 @@ local f0_local8 = function(f9_arg0, f9_arg1)
 	end
 	if f9_local0 then
 		f0_local3(f9_arg0)
+	elseif IsPartyWithOthers() then
+		-- the members on this server leave it too, and the party stays
+		Engine.ExecNow("party_leave_together")
+		f0_local5(f9_arg0)
 	else
 		f0_local2(f9_arg0)
 	end

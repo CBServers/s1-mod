@@ -2,6 +2,7 @@
 #include "../steam.hpp"
 
 #include "component/auth.hpp"
+#include "component/party/native.hpp"
 
 namespace steam
 {
@@ -103,6 +104,20 @@ namespace steam
 
 	int user::BeginAuthSession(const void* pAuthTicket, int cbAuthTicket, steam_id steamID)
 	{
+		if (!native_party::is_enabled())
+		{
+			return 0;
+		}
+
+		if (!pAuthTicket || cbAuthTicket < 1 || !steamID.bits)
+		{
+			return 1; // k_EBeginAuthSessionResultInvalidTicket
+		}
+
+		// The game keeps a joining player waiting until Steam has answered.
+		auto* response = static_cast<validate_auth_ticket_response*>(calloc(1, sizeof(validate_auth_ticket_response)));
+		std::memcpy(response->m_steam_id, &steamID, sizeof(response->m_steam_id));
+		callbacks::return_event(response, sizeof(validate_auth_ticket_response), validate_auth_ticket_response::callback_id);
 		return 0;
 	}
 

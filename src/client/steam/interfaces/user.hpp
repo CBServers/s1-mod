@@ -17,6 +17,15 @@ namespace steam
 		int m_e_result;
 	};
 
+	struct validate_auth_ticket_response
+	{
+		enum { callback_id = 143 };
+
+		unsigned int m_steam_id[2]; // the game expects 12 bytes, so nothing here may be 8-byte aligned
+		int m_e_auth_session_response;
+	};
+	static_assert(sizeof(validate_auth_ticket_response) == 12);
+
 	class user
 	{
 	public:

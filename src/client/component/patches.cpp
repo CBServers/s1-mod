@@ -9,6 +9,7 @@
 #include "dvars.hpp"
 #include "fastfiles.hpp"
 #include "filesystem.hpp"
+#include "party/native.hpp"
 #include "scheduler.hpp"
 
 #include <utils/hook.hpp>
@@ -199,7 +200,9 @@ namespace patches
 		char sv_find_reconnect_slot_stub(void* session, game::netadr_s* from)
 		{
 			const auto slot = sv_find_reconnect_slot_hook.invoke<char>(session, from);
-			if (slot >= 0 && slot < *game::mp::svs_numclients)
+			const auto* party = static_cast<game::PartyData*>(session);
+			const auto is_party_peer = native_party::is_enabled() && (party == game::g_partyData || !party->areWeHost);
+			if (!is_party_peer && slot >= 0 && slot < *game::mp::svs_numclients)
 			{
 				const auto& client = game::mp::svs_clients[slot];
 				if (client.header.state != 0
@@ -216,6 +219,7 @@ namespace patches
 		void com_quit_f_stub()
 		{
 			console::info("quitting...\n");
+			native_party::leave_on_quit();
 
 			com_quit_f_hook.invoke<void>();
 		}

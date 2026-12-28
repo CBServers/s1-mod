@@ -107,6 +107,33 @@ namespace utils::string
 		return {};
 	}
 
+	void set_clipboard_data(const std::string& text)
+	{
+		if (!OpenClipboard(nullptr))
+		{
+			return;
+		}
+
+		EmptyClipboard();
+
+		const auto size = text.size() + 1;
+		if (auto* const memory = GlobalAlloc(GMEM_MOVEABLE, size))
+		{
+			if (auto* const target = GlobalLock(memory))
+			{
+				std::memcpy(target, text.data(), size);
+				GlobalUnlock(memory);
+			}
+
+			if (!SetClipboardData(CF_TEXT, memory))
+			{
+				GlobalFree(memory);
+			}
+		}
+
+		CloseClipboard();
+	}
+
 	void strip(const char* in, char* out, size_t max)
 	{
 		if (!in || !out || !max) return;

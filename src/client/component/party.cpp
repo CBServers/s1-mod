@@ -8,7 +8,10 @@
 #include "console.hpp"
 #include "command.hpp"
 #include "nat.hpp"
+#include "party/native.hpp"
 #include "network.hpp"
+#include "party/follow.hpp"
+#include "party/route.hpp"
 #include "scheduler.hpp"
 #include "server_list.hpp"
 #include "dvars.hpp"
@@ -33,9 +36,14 @@ namespace party
 			game::netadr_s host{};
 			std::string challenge{};
 			bool hostDefined{false};
+			bool answered{true};
+			std::chrono::steady_clock::time_point asked{};
 		} connect_state;
 
+		constexpr auto ANSWER_TIMEOUT = 5s;
+
 		std::string sv_motd;
+		std::string match_id;
 
 		int sv_maxclients;
 
@@ -64,7 +72,7 @@ namespace party
 			info.set("xuid", utils::string::va("%llX", steam::SteamUser()->GetSteamID().bits));
 			info.set("mapname", dvars::get_dvar_string("mapname"));
 			info.set("isPrivate", dvars::get_dvar_string("g_password").empty() ? "0" : "1");
-			info.set("joinable", (game::environment::is_dedi() || dvars::get_dvar_bool("nat_open")) ? "1" : "0");
+			info.set("joinable", (game::environment::is_dedi() || (!native_party::is_enabled() && dvars::get_dvar_bool("nat_open"))) ? "1" : "0");
 			info.set("clients", std::to_string(get_client_count()));
 			info.set("bots", std::to_string(get_bot_count()));
 			info.set("sv_maxclients", std::to_string(game::Dvar_FindVar("sv_maxclients")->current.integer));
@@ -77,10 +85,21 @@ namespace party
 			return info;
 		}
 
+		// For a member, or while the party sleeps, the engine would end the party and start a new one.
+		void start_private_party()
+		{
+			const auto* party = game::g_partyData.get();
+			const auto has_others = native_party::is_enabled() && party->inParty && native_party::count_members(party) > 1;
+			if (!has_others || (party->areWeHost && party->party_systemActive))
+			{
+				command::execute("xstartprivateparty", true);
+			}
+		}
+
 		void perform_game_initialization()
 		{
 			command::execute("onlinegame 1", true);
-			command::execute("xstartprivateparty", true);
+			start_private_party();
 			command::execute("xblive_privatematch 1", true);
 			command::execute("startentitlements", true);
 		}
@@ -99,7 +118,7 @@ namespace party
 				{
 					scheduler::once([=]()
 					{
-						command::execute("xstartprivateparty", true);
+						start_private_party();
 						command::execute("disconnect", true); // 32 -> 0
 
 						connect_to_party(target, mapname, gametype);
@@ -116,6 +135,7 @@ namespace party
 				}
 			}
 
+			party_follow::announce_loading();
 			perform_game_initialization();
 
 			// exit from virtuallobby
@@ -124,6 +144,19 @@ namespace party
 			// CL_ConnectFromParty
 			char session_info[0x100] = {};
 			reinterpret_cast<void(*)(int, char*, const game::netadr_s*, const char*, const char*)>(0x140209360)(0, session_info, &target, mapname.data(), gametype.data());
+		}
+
+		// The leader started the match, so nobody asked the server for its info.
+		void connect_to_lobby_match_stub(const int client, void* session_info, const game::netadr_s* target, const char* mapname, const char* gametype)
+		{
+			connect_state = {};
+			connect_state.host = *target;
+			connect_state.hostDefined = true;
+			party_route::resolve(connect_state.host);
+			clear_sv_motd();
+			match_id.clear();
+
+			reinterpret_cast<void(*)(int, void*, const game::netadr_s*, const char*, const char*)>(0x140209360)(client, session_info, target, mapname, gametype);
 		}
 
 		void didyouknow_stub(const char* dvar_name, const char* string)
@@ -237,13 +270,24 @@ namespace party
 			return;
 		}
 
+		native_party::cancel_join();
+
 		command::execute("lui_open_popup popup_acceptinginvite", false);
 
 		connect_state.host = target;
+		connect_state.answered = false;
+		connect_state.asked = std::chrono::steady_clock::now();
 		connect_state.challenge = utils::cryptography::random::get_challenge();
 		connect_state.hostDefined = true;
 
 		network::send(target, "getInfo", connect_state.challenge);
+	}
+
+	bool is_connecting()
+	{
+		const auto is_waiting = !connect_state.answered && std::chrono::steady_clock::now() - connect_state.asked < ANSWER_TIMEOUT;
+		const auto state = *game::mp::connectionState;
+		return is_waiting || (state >= game::CA_CONNECTING && state < game::CA_ACTIVE);
 	}
 
 	int server_client_count()
@@ -257,10 +301,20 @@ namespace party
 		return std::string(host_name, strnlen(host_name, 256));
 	}
 
+	const std::string& get_match_id()
+	{
+		return match_id;
+	}
+
 	std::string get_public_server_name()
 	{
 		// In menu, or we're the host of a listen server (not a remote dedicated server).
 		if (!game::CL_IsCgameInitialized() || game::SV_Loaded())
+		{
+			return {};
+		}
+
+		if (native_party::is_enabled() && !party_follow::is_on_dedicated_server())
 		{
 			return {};
 		}
@@ -340,6 +394,11 @@ namespace party
 
 			// detour CL_Disconnect to clear motd
 			cl_disconnect_hook.create(0x140209EC0, cl_disconnect_stub);
+
+			if (native_party::is_enabled())
+			{
+				utils::hook::call(0x14021CE3E, connect_to_lobby_match_stub);
+			}
 
 			if (game::environment::is_mp())
 			{
@@ -579,6 +638,11 @@ namespace party
 			{
 				utils::info_string info = get_info();
 				info.set("challenge", data);
+				if (native_party::is_enabled() ? native_party::may_enter(target) : nat::may_join(target))
+				{
+					info.set("joinable", "1");
+				}
+				native_party::add_session_info(target, info);
 
 				network::send(target, "infoResponse", info.build(), '\n');
 			});
@@ -634,6 +698,11 @@ namespace party
 			network::on("infoResponse", [](const game::netadr_s& target, const std::string& data)
 			{
 				const utils::info_string info(data);
+				if (native_party::handle_info_response(target, info))
+				{
+					return;
+				}
+
 				server_list::handle_info_response(target, info);
 
 				if (connect_state.host != target)
@@ -648,6 +717,8 @@ namespace party
 					game::Com_Error(game::ERR_DROP, "%s", error_msg);
 					return;
 				}
+
+				connect_state.answered = true;
 
 				// Our own xuid means the address hairpinned back to this machine's port mapping.
 				const auto own_xuid = utils::string::va("%llX", steam::SteamUser()->GetSteamID().bits);
@@ -711,6 +782,14 @@ namespace party
 					return;
 				}
 
+				if (info.get("joinable") == "0" && native_party::is_enabled() && info.get("parties") == "1")
+				{
+					const auto* error_msg = "This match is not open to you. Ask the host for an invite.";
+					console::error("%s\n", error_msg);
+					game::Com_Error(game::ERR_DROP, "%s", error_msg);
+					return;
+				}
+
 				// Block only when explicitly closed ("0", never sent by dedis/older builds); LAN/loopback stay joinable.
 				if (info.get("joinable") == "0" && network::is_valid_public_ip(target))
 				{
@@ -729,7 +808,13 @@ namespace party
 					return;
 				}
 
+				if (!party_follow::begin(target, info))
+				{
+					return;
+				}
+
 				sv_motd = info.get("sv_motd");
+				match_id = info.get("matchId");
 
 				try
 				{

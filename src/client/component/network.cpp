@@ -7,6 +7,7 @@
 #include "dvars.hpp"
 #include "network.hpp"
 #include "party.hpp"
+#include "party/route.hpp"
 
 #include <utils/hook.hpp>
 #include <utils/string.hpp>
@@ -85,9 +86,29 @@ namespace network
 			return false;
 		}
 
+		// The engine knows a party peer by number; the ip and port beside it can be missing or a default.
+		bool resolve_peer(game::netadr_s& address)
+		{
+			if (address.type != game::NA_IP || !party_route::is_route_handle(address.addrHandleIndex))
+			{
+				return true;
+			}
+
+			return party_route::resolve(address) || address.addr;
+		}
+
 		int net_compare_address(const game::netadr_s* a1, const game::netadr_s* a2)
 		{
-			return net_compare_base_address(a1, a2) && a1->port == a2->port;
+			auto first = *a1;
+			auto second = *a2;
+			const auto first_known = resolve_peer(first);
+			const auto second_known = resolve_peer(second);
+			if (!first_known || !second_known)
+			{
+				return first.type == second.type && first.addrHandleIndex == second.addrHandleIndex;
+			}
+
+			return net_compare_base_address(&first, &second) && first.port == second.port;
 		}
 
 		void reconnect_migrated_client(void*, game::netadr_s* from, const int, const int, const char*, const char*, bool)
@@ -111,8 +132,14 @@ namespace network
 
 	int dw_send_to_stub(const int size, const char* src, game::netadr_s* a3)
 	{
+		auto address = *a3;
+		if (!resolve_peer(address))
+		{
+			return true;
+		}
+
 		sockaddr s = {};
-		game::NetadrToSockadr(a3, &s);
+		game::NetadrToSockadr(&address, &s);
 		return sendto(*game::query_socket, src, size, 0, &s, 16) >= 0;
 	}
 

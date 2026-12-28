@@ -44,7 +44,7 @@ function menu_xboxlive(a1, a2)
 	-- server list button
 	local serverListButton = menu:AddButton("@LUA_MENU_SERVERLIST", function(a1, a2)
 		LUI.FlowManager.RequestAddMenu(a1, "menu_systemlink_join", true, nil)
-	end)
+	end, MPLobbyOnline.disablePublicMatchButton)
 	serverListButton:setDisabledRefreshRate(500)
 
 	-- private match button

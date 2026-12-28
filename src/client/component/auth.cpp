@@ -7,6 +7,7 @@
 #include "command.hpp"
 #include "console.hpp"
 #include "network.hpp"
+#include "party/native.hpp"
 
 #include <utils/cryptography.hpp>
 #include <utils/hook.hpp>
@@ -227,6 +228,13 @@ namespace auth
 			if (!key.is_valid() || !utils::cryptography::ecc::verify_message(key, challenge, info.signature()))
 			{
 				network::send(*from, "error", "Challenge signature was invalid!", '\n');
+				return;
+			}
+
+			if (!native_party::may_enter(*from))
+			{
+				console::info("[party] refused a connect from %s\n", network::net_adr_to_string(*from));
+				network::send(*from, "error", "This match is not open to you. Ask the host for an invite.", '\n');
 				return;
 			}
 

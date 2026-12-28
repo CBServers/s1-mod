@@ -85,6 +85,11 @@ namespace game
 	WEAK symbol<dvar_t*(const char* dvarName, float x, float y, float z, float w, float min, float max, unsigned int flags)> Dvar_RegisterVec4{0x140372430, 0x1404C1800};
 
 	WEAK symbol<DWOnlineStatus()> dwGetLogOnStatus{0, 0x14053CCB0};
+	// Made up names
+	WEAK symbol<bool()> dwIsNetOnline{0, 0x1404D3CD0};
+	WEAK symbol<const XNADDR*()> dwGetLocalCommonAddr{0, 0x1404D5800};
+	WEAK symbol<void*(void* result, const netadr_s* address)> dwGetConnection{0, 0x140509B10};
+	WEAK symbol<const XNKID*(int addrHandleIndex)> dwGetConnectionSecurityID{0, 0x14050A300};
 
 	WEAK symbol<long long(const char* qpath, char** buffer)> FS_ReadFile{0x140362390, 0x1404AF380};
 	WEAK symbol<void(void* buffer)> FS_FreeFile{0x140362380, 0x1404AF370};
@@ -122,15 +127,39 @@ namespace game
 	WEAK symbol<void()> LUI_EnterCriticalSection{0, 0x1400D2B10};
 	WEAK symbol<void()> LUI_LeaveCriticalSection{0, 0x1400D7620};
 
+	WEAK symbol<PartyData*()> Lobby_GetPartyData{0, 0x14021BC00};
+
 	WEAK symbol<bool(int localClientNum, const char* menuName)> Menu_IsMenuOpenAndVisible{0, 0x140488570};
 
 	WEAK symbol<Material*(const char* material)> Material_RegisterHandle{0x1404919D0, 0x1405AFBE0};
 
+	WEAK symbol<void(msg_t* msg, char* data, int length)> MSG_Init{0, 0x1403D4430};
+	WEAK symbol<void(msg_t* msg, int value, int bits)> MSG_WriteBits{0, 0x1403D51C0};
+	WEAK symbol<void(msg_t* msg, bool value)> MSG_WriteBit{0, 0x1403D5330};
+	WEAK symbol<void(msg_t* msg, int value)> MSG_WriteByte{0, 0x1403D53C0};
+	WEAK symbol<void(msg_t* msg, const void* data, int length)> MSG_WriteData{0, 0x1403D53E0};
+	WEAK symbol<void(msg_t* msg, const char* string)> MSG_WriteString{0, 0x1403D54E0};
+
 	WEAK symbol<void(netadr_s*, sockaddr*)> NetadrToSockadr{0, 0x1404B6F10};
+	WEAK symbol<void(const sockaddr*, netadr_s*)> SockadrToNetadr{0, 0x1404B6F60};
 
 	WEAK symbol<void(netsrc_t, netadr_s*, const char*)> NET_OutOfBandPrint{0, 0x1403DADC0};
 	WEAK symbol<void(netsrc_t sock, int length, const void* data, const netadr_s* to)> NET_SendLoopPacket{0, 0x1403DAF80};
+	WEAK symbol<long long(const netadr_s* address, msg_t* msg, int socket)> NET_SendReliable{0, 0x1404CB2D0};
 	WEAK symbol<bool(const char* s, netadr_s* a)> NET_StringToAdr{0, 0x1403DB070};
+
+	WEAK symbol<void(int controllerIndex, const XSESSION_INFO* sessionInfo, int fromInvite)> PartyAtomic_AcceptInviteMP{0, 0x140234110};
+	// Made up names
+	WEAK symbol<void(PartyAtomicJoinInfo* joinInfo, PartyData* party)> PartyAtomic_CancelForParty{0, 0x1402340A0};
+	WEAK symbol<char(PartyData* party, void* activeClient, const char* reason, int, int)> PartyClient_EndParty{0, 0x14021DA60};
+	WEAK symbol<void(PartyData* party, int notify)> Party_StopPartyInternal{0, 0x1402277E0};
+	WEAK symbol<int(const PartyData* party, const netadr_s* address)> PartyClient_IsFromHost{0, 0x140221480};
+	WEAK symbol<void(PartyData* party, PartyHostDetails* host)> PartyClient_HeardFromHost{0, 0x14021E810};
+	WEAK symbol<int(int controllerIndex, unsigned long long ownXuid, unsigned int partyMember, msg_t* followMessage)> PartyHost_ReserveLobbySlot{0, 0x14022B190};
+	WEAK symbol<void(const PartyData* party, const netadr_s* address, unsigned int reason)> PartyHost_RefuseJoin{0, 0x14022AE50};
+	WEAK symbol<void(PartyData* party, unsigned char member, int notify, const char* reason)> Party_RemoveMember{0, 0x14022F220};
+	WEAK symbol<void(PartyData* party)> Party_StopParty{0, 0x1402277D0};
+	WEAK symbol<bool(const SessionData* session)> Session_IsWithoutMatchmaking{0, 0x140533090};
 
 	WEAK symbol<void(float x, float y, float width, float height, float s0, float t0, float s1, float t1,
 	                 float* color, Material* material)> R_AddCmdDrawStretchPic{0x1404A2580, 0x1405C0CB0};
@@ -267,6 +296,9 @@ namespace game
 
 	WEAK symbol<SOCKET> query_socket{0, 0x14B5B9180};
 
+	WEAK symbol<PartyData> g_partyData{0, 0x141DE29F0};
+	WEAK symbol<PartyAtomicJoinInfo> g_partyAtomicJoinInfo{0, 0x141DDD870};
+
 	WEAK symbol<int> level_time{0x0, 0x144959C2C};
 
 	WEAK symbol<int> com_frameTime{0x0, 0x147B74C58};
@@ -298,6 +330,7 @@ namespace game
 		WEAK symbol<int> sv_serverId_value{0, 0x1488A9A60};
 
 		WEAK symbol<char> virtualLobby_loaded{0, 0x1417E161D};
+		WEAK symbol<connstate_t> connectionState{0, 0x1417E1690};
 	}
 
 	namespace sp

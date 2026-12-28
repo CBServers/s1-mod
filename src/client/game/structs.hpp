@@ -845,11 +845,17 @@ namespace game
 	struct netadr_s
 	{
 		netadrtype_t type;
-		unsigned char ip[4];
+		union
+		{
+			unsigned char ip[4];
+			unsigned int addr;
+		};
 		unsigned __int16 port;
-		netsrc_t localNetID;
 		unsigned int addrHandleIndex;
 	};
+
+	static_assert(sizeof(netadr_s) == 16);
+	static_assert(offsetof(netadr_s, addrHandleIndex) == 12);
 
 	struct msg_t
 	{
@@ -867,6 +873,132 @@ namespace game
 	};
 
 	static_assert(sizeof(msg_t) == 0x38);
+
+	struct XNKID
+	{
+		unsigned char ab[8];
+	};
+
+	struct XNADDR
+	{
+		unsigned char addrBuff[37];
+
+		bool operator==(const XNADDR&) const = default;
+	};
+
+	struct XNKEY
+	{
+		unsigned char ab[16];
+	};
+
+	struct XSESSION_INFO
+	{
+		XNKID sessionID;
+		XNADDR hostAddress;
+		XNKEY keyExchangeKey;
+	};
+
+	static_assert(sizeof(XSESSION_INFO) == 61);
+
+	struct ClientInfo
+	{
+		bool registered;
+		unsigned __int64 xuid;
+		char __pad0[4];
+		netadr_s addr;
+		char __pad1[12];
+	};
+
+	static_assert(sizeof(ClientInfo) == 48);
+	static_assert(offsetof(ClientInfo, addr) == 20);
+
+	struct SessionDynamicData
+	{
+		bool sessionHandle;
+		XSESSION_INFO sessionInfo;
+		bool keysGenerated;
+		char __pad0[9];
+		int privateSlots;
+		int publicSlots;
+		char __pad1[8];
+		ClientInfo users[18];
+	};
+
+	struct SessionData
+	{
+		char __pad0[16];
+		SessionDynamicData dyn;
+	};
+
+	static_assert(offsetof(SessionData, dyn.sessionInfo) == 17);
+	static_assert(offsetof(SessionData, dyn.keysGenerated) == 78);
+	static_assert(offsetof(SessionData, dyn.privateSlots) == 88);
+	static_assert(offsetof(SessionData, dyn.users) == 104);
+
+	struct PartyMember
+	{
+		unsigned char status; // 0 empty, 1 to 3 joining, 4 waiting for the party state, 5 present
+		char __pad0[47];
+		char gamertag[32];
+		char __pad1[608];
+		int lastHeardTime;
+		char __pad_after_heard[20];
+		XNADDR xnaddr;
+		char __pad2[43];
+		unsigned __int64 xuid;
+		char __pad3[56];
+	};
+
+	static_assert(sizeof(PartyMember) == 856);
+	static_assert(offsetof(PartyMember, gamertag) == 48);
+	static_assert(offsetof(PartyMember, lastHeardTime) == 688);
+	static_assert(offsetof(PartyMember, xnaddr) == 712);
+	static_assert(offsetof(PartyMember, xuid) == 792);
+
+	struct PartyHostDetails
+	{
+		netadr_s addr;
+		char __pad0[80];
+		int lastPacketTime;
+		char __pad1[12];
+		char hostNum;
+		char __pad2[3];
+	};
+
+	static_assert(sizeof(PartyHostDetails) == 116);
+
+	struct PartyData
+	{
+		SessionData* session;
+		char __pad0[456];
+		PartyMember partyMembers[18];
+		char __pad1[580];
+		PartyHostDetails currentHost;
+		char __pad2[132];
+		int partyId; // 0 game lobby, 1 private party
+		char __pad3[48];
+		int areWeHost;
+		char __pad4[4];
+		int inParty;
+		int party_systemActive; // off while it sleeps, during a lobby or a match
+		char __pad5[56];
+		int followSequence; // counts the leader's "follow me" messages, 0 to 254
+	};
+
+	static_assert(offsetof(PartyData, partyMembers) == 464);
+	static_assert(offsetof(PartyData, currentHost) == 16452);
+	static_assert(offsetof(PartyData, currentHost.hostNum) == 16564);
+	static_assert(offsetof(PartyData, partyId) == 16700);
+	static_assert(offsetof(PartyData, areWeHost) == 16752);
+	static_assert(offsetof(PartyData, inParty) == 16760);
+	static_assert(offsetof(PartyData, party_systemActive) == 16764);
+	static_assert(offsetof(PartyData, followSequence) == 16824);
+
+	struct PartyAtomicJoinInfo
+	{
+		int state;
+		int joinType;
+	};
 
 	enum errorParm
 	{
@@ -1608,6 +1740,7 @@ namespace game
 			int dropped;
 			int incomingSequence;
 			netadr_s remoteAddress;
+			int qport;
 			int fragmentSequence;
 			int fragmentLength;
 			char* fragmentBuffer;

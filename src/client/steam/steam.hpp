@@ -87,6 +87,9 @@ namespace steam
 		static void unregister_call_result(uint64_t call, base* result);
 
 		static void return_call(void* data, int size, int type, uint64_t call);
+
+		// For events that answer no call; reaches the handlers on the next run_callbacks.
+		static void return_event(void* data, int size, int type);
 		static void run_callbacks();
 
 	private:
@@ -95,6 +98,7 @@ namespace steam
 		static std::map<uint64_t, bool> calls_;
 		static std::map<uint64_t, base*> result_handlers_;
 		static std::vector<result> results_;
+		static std::vector<result> events_;
 		static std::vector<base*> callback_list_;
 	};
 

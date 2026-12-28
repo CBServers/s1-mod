@@ -10,6 +10,8 @@
 #include "console.hpp"
 #include "game_module.hpp"
 #include "fps.hpp"
+#include "party/privacy.hpp"
+#include "party/relaunch.hpp"
 
 #include "game/ui_scripting/execution.hpp"
 
@@ -181,6 +183,23 @@ namespace ui_scripting
 			{
 				localized_strings::override(string, value);
 			};
+
+			game_type["answerpartyrelaunch"] = [](const game&, const std::string& id, const bool restart)
+			{
+				party_relaunch::answer(id, restart);
+			};
+
+			auto party_table = table();
+			lua["partyprivacy"] = party_table;
+
+			party_table["isenabled"] = party_privacy::menu::is_enabled;
+			party_table["canedit"] = party_privacy::menu::can_edit;
+			party_table["getlevel"] = party_privacy::menu::get_level;
+			party_table["setlevel"] = party_privacy::menu::set_level;
+			party_table["getlimit"] = party_privacy::menu::get_limit;
+			party_table["setlimit"] = party_privacy::menu::set_limit;
+			party_table["getlowestlimit"] = party_privacy::menu::get_lowest_limit;
+			party_table["gethighestlimit"] = party_privacy::menu::get_highest_limit;
 		}
 
 		void enable_globals()
