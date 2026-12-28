@@ -333,7 +333,7 @@ namespace network
 
 				// ignore dw handle in SV_DirectConnect
 				utils::hook::set<uint8_t>(0x140439BA8, 0xEB);
-				utils::hook::set<uint8_t>(0x140439DA5, 0xEB);
+				utils::hook::set<uint16_t>(0x140439DA5, 0xE990); // six byte jump, so nop + jmp
 				utils::hook::call(0x140439B9B, net_compare_address);
 				utils::hook::call(0x140439D98, net_compare_address);
 
@@ -355,7 +355,6 @@ namespace network
 
 				// don't try to reconnect client
 				utils::hook::call(0x140439D4D, reconnect_migrated_client);
-				utils::hook::nop(0x140439D28, 4); // this crashes when reconnecting for some reason
 
 				// allow server owner to modify net_port before the socket bind
 				utils::hook::call(0x1404D7A3D, register_netport_stub);
