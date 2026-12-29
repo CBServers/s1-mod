@@ -64,7 +64,6 @@ namespace native_party
 
 		utils::hook::detour join_failed_hook;
 		utils::hook::detour send_reliable_hook;
-		utils::hook::detour lost_host_hook;
 		utils::hook::detour party_message_hook;
 		utils::hook::detour msg_read_data_hook;
 
@@ -261,17 +260,13 @@ namespace native_party
 			return send_reliable_hook.invoke<int64_t>(address, message, socket);
 		}
 
-		// The engine would hand the party to another member here, which our addresses can't follow yet.
+		// The engine would hand the party or a public lobby to another member here, which our addresses can't follow yet.
 		int64_t lost_host_stub(game::PartyData* party, void* client)
 		{
-			if (party != game::g_partyData)
-			{
-				return lost_host_hook.invoke<int64_t>(party, client);
-			}
-
-			console::info("[party] lost the leader, the party is over\n");
+			const auto is_party = party == game::g_partyData;
+			console::info("[party] lost the leader, the %s is over\n", is_party ? "party" : "lobby");
 			game::PartyAtomic_CancelForParty(game::g_partyAtomicJoinInfo, party);
-			return game::PartyClient_EndParty(party, client, "@XBOXLIVE_PARTYENDED", 0, 1);
+			return game::PartyClient_EndParty(party, client, is_party ? "@XBOXLIVE_PARTYENDED" : "@XBOXLIVE_LOBBYENDED", 0, 1);
 		}
 
 		bool is_member(const game::netadr_s& address)
@@ -904,7 +899,7 @@ namespace native_party
 
 			command::add("party_status", print_status);
 
-			lost_host_hook.create(0x14021E240, lost_host_stub);
+			utils::hook::jump(0x14021E240, lost_host_stub);
 			party_message_hook.create(0x140224000, party_message_stub);
 			msg_read_data_hook.create(0x1403D4900, msg_read_data_stub);
 

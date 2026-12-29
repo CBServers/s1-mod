@@ -935,6 +935,20 @@ namespace game
 	static_assert(offsetof(SessionData, dyn.privateSlots) == 88);
 	static_assert(offsetof(SessionData, dyn.users) == 104);
 
+	struct SessionTaskInfo
+	{
+		bool active;
+		SessionData* session;
+	};
+
+	struct SessionTask
+	{
+		char __pad0[32];
+		SessionTaskInfo* info;
+	};
+
+	static_assert(sizeof(SessionTask) == 40);
+
 	struct PartyMember
 	{
 		unsigned char status; // 0 empty, 1 to 3 joining, 4 waiting for the party state, 5 present
@@ -967,6 +981,20 @@ namespace game
 
 	static_assert(sizeof(PartyHostDetails) == 116);
 
+	struct Playlist
+	{
+		char __pad0[380];
+		unsigned char maxPlayers;
+		unsigned char minPlayers;
+		unsigned char maxParty;
+		unsigned char minParty;
+		char __pad1[1];
+		unsigned char maxHumanPlayers;
+		char __pad2[6];
+	};
+
+	static_assert(sizeof(Playlist) == 392);
+
 	struct PartyData
 	{
 		SessionData* session;
@@ -976,23 +1004,28 @@ namespace game
 		PartyHostDetails currentHost;
 		char __pad2[132];
 		int partyId; // 0 game lobby, 1 private party
-		char __pad3[48];
+		char __pad3[24];
+		int startTime; // when the lobby's countdown ends, 0 without one
+		char __pad4[20];
 		int areWeHost;
-		char __pad4[4];
+		char __pad5[4];
 		int inParty;
 		int party_systemActive; // off while it sleeps, during a lobby or a match
-		char __pad5[56];
+		char __pad6[56];
 		int followSequence; // counts the leader's "follow me" messages, 0 to 254
+		int flags; // 0x7C is the lobby's state: 4 waiting for players, 0x20 teams are made
 	};
 
 	static_assert(offsetof(PartyData, partyMembers) == 464);
 	static_assert(offsetof(PartyData, currentHost) == 16452);
 	static_assert(offsetof(PartyData, currentHost.hostNum) == 16564);
 	static_assert(offsetof(PartyData, partyId) == 16700);
+	static_assert(offsetof(PartyData, startTime) == 16728);
 	static_assert(offsetof(PartyData, areWeHost) == 16752);
 	static_assert(offsetof(PartyData, inParty) == 16760);
 	static_assert(offsetof(PartyData, party_systemActive) == 16764);
 	static_assert(offsetof(PartyData, followSequence) == 16824);
+	static_assert(offsetof(PartyData, flags) == 16828);
 
 	struct PartyAtomicJoinInfo
 	{

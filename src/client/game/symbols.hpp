@@ -90,6 +90,8 @@ namespace game
 	WEAK symbol<const XNADDR*()> dwGetLocalCommonAddr{0, 0x1404D5800};
 	WEAK symbol<void*(void* result, const netadr_s* address)> dwGetConnection{0, 0x140509B10};
 	WEAK symbol<const XNKID*(int addrHandleIndex)> dwGetConnectionSecurityID{0, 0x14050A300};
+	WEAK symbol<void(XNKID* id, XNKEY* key)> dwCreateSessionKey{0, 0x140509030};
+	WEAK symbol<bool(const XNKID* id, const XNKEY* key)> dwRegisterSessionKey{0, 0x14050A0F0};
 
 	WEAK symbol<long long(const char* qpath, char** buffer)> FS_ReadFile{0x140362390, 0x1404AF380};
 	WEAK symbol<void(void* buffer)> FS_FreeFile{0x140362380, 0x1404AF370};
@@ -296,6 +298,7 @@ namespace game
 
 	WEAK symbol<SOCKET> query_socket{0, 0x14B5B9180};
 
+	WEAK symbol<Playlist> playlists{0, 0x147ADC110};
 	WEAK symbol<PartyData> g_partyData{0, 0x141DE29F0};
 	WEAK symbol<PartyAtomicJoinInfo> g_partyAtomicJoinInfo{0, 0x141DDD870};
 
