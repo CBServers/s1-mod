@@ -30,6 +30,20 @@ namespace patches
 			return game::Dvar_FindVar("name")->current.string;
 		}
 
+		utils::hook::detour get_current_gametype_hook;
+
+		// The render thread gets no match rules until the main thread has loaded them, and the engine doesn't check.
+		const char* get_current_gametype_stub()
+		{
+			const auto* rules = reinterpret_cast<const void*(*)()>(0x1406207A0)();
+			if (!rules)
+			{
+				return (*reinterpret_cast<game::dvar_t**>(0x147A29178))->current.string;
+			}
+
+			return get_current_gametype_hook.invoke<const char*>();
+		}
+
 		utils::hook::detour sv_kick_client_num_hook;
 
 		void sv_kick_client_num(const int client_num, const char* reason)
@@ -286,6 +300,8 @@ namespace patches
 
 			// Use name dvar
 			live_get_local_client_name_hook.create(0x1404D47F0, &live_get_local_client_name);
+
+			get_current_gametype_hook.create(0x140223220, get_current_gametype_stub);
 
 			// Patch SV_KickClientNum
 			sv_kick_client_num_hook.create(0x1404377A0, &sv_kick_client_num);
