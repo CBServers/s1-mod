@@ -4,6 +4,7 @@
 #include "game/dvars.hpp"
 
 #include "server_list.hpp"
+#include "console.hpp"
 #include "localized_strings.hpp"
 #include "network.hpp"
 #include "scheduler.hpp"
@@ -12,8 +13,10 @@
 #include <utils/cryptography.hpp>
 #include <utils/string.hpp>
 #include <utils/hook.hpp>
+#include <utils/concurrency.hpp>
+#include <utils/thread.hpp>
 
-#define DEFAULT_MASTER_SERVER_IP "server.alterware.dev"
+#define DEFAULT_MASTER_SERVERS "server.alterware.dev:20810 master.cbservers.xyz:20810"
 #define DEFAULT_MASTER_SERVER_PORT "20810"
 
 namespace server_list
@@ -39,10 +42,23 @@ namespace server_list
 
 		struct
 		{
-			game::netadr_s address{};
-			volatile bool requesting = false;
+			std::unordered_set<game::netadr_s> asked_masters{};
+			std::unordered_set<game::netadr_s> listed_servers{};
 			std::unordered_map<game::netadr_s, int> queued_servers{};
 		} master_state;
+
+		constexpr auto MASTER_ADDRESS_LIFETIME = 5min;
+
+		struct master_address
+		{
+			std::optional<game::netadr_s> address{};
+			bool resolving = false;
+			std::chrono::steady_clock::time_point resolved_at{};
+			std::vector<master_callback> waiting{};
+		};
+
+		// Keyed by "host:port"
+		utils::concurrency::container<std::unordered_map<std::string, master_address>> master_addresses;
 
 		std::mutex mutex;
 		std::vector<server_info> servers;
@@ -62,22 +78,110 @@ namespace server_list
 			return server_list_page * server_limit;
 		}
 
+		std::vector<std::string> get_master_servers()
+		{
+			std::string list = dvars::master_servers ? dvars::master_servers->current.string : DEFAULT_MASTER_SERVERS;
+
+			// Configs from before the list existed pin a single master
+			if (dvars::master_server_ip && dvars::master_server_port && *dvars::master_server_ip->current.string)
+			{
+				list = utils::string::va("%s:%s",
+					dvars::master_server_ip->current.string, dvars::master_server_port->current.string);
+			}
+
+			std::ranges::replace(list, ',', ' ');
+
+			std::vector<std::string> masters{};
+			std::istringstream stream(list);
+			for (std::string master{}; stream >> master;)
+			{
+				if (master.find(':') == std::string::npos)
+				{
+					master.append(":" DEFAULT_MASTER_SERVER_PORT);
+				}
+
+				if (std::ranges::find(masters, master) == masters.end())
+				{
+					masters.push_back(master);
+				}
+			}
+
+			return masters;
+		}
+
+		void finish_master_lookup(const std::string& master, const std::string& numeric)
+		{
+			const auto address = numeric.empty() ? game::netadr_s{} : network::address_from_string(numeric);
+			const auto resolved = network::is_ip_address(address);
+			if (!resolved)
+			{
+				console::warn("Could not resolve master server \"%s\"\n", master.data());
+			}
+
+			std::vector<master_callback> waiting{};
+			master_addresses.access([&](std::unordered_map<std::string, master_address>& addresses)
+			{
+				auto& entry = addresses[master];
+				entry.resolving = false;
+				waiting.swap(entry.waiting);
+
+				// A failed refresh keeps the address that last worked
+				if (resolved)
+				{
+					entry.address = address;
+					entry.resolved_at = std::chrono::steady_clock::now();
+				}
+			});
+
+			if (resolved)
+			{
+				for (const auto& callback : waiting)
+				{
+					callback(address);
+				}
+			}
+		}
+
+		// Blocks on DNS, so it gets a thread of its own per master
+		void resolve_master(const std::string& master)
+		{
+			const auto separator = master.rfind(':');
+			const auto ip = network::resolve_ipv4(master.substr(0, separator));
+			const auto numeric = ip.empty() ? ip : ip + master.substr(separator);
+
+			scheduler::once([master, numeric]
+			{
+				finish_master_lookup(master, numeric);
+			}, scheduler::pipeline::main);
+		}
+
+		void query_master(const game::netadr_s& master)
+		{
+			{
+				std::lock_guard<std::mutex> _(mutex);
+				if (!master_state.asked_masters.insert(master).second)
+				{
+					return;
+				}
+			}
+
+			network::send(master, "getservers", utils::string::va("S1 %i full empty", PROTOCOL));
+		}
+
 		void refresh_server_list()
 		{
 			{
 				std::lock_guard<std::mutex> _(mutex);
 				servers.clear();
+				master_state.asked_masters.clear();
+				master_state.listed_servers.clear();
 				master_state.queued_servers.clear();
 				server_list_page = 0;
 			}
 
 			party::reset_connect_state();
 
-			if (get_master_server(master_state.address))
-			{
-				master_state.requesting = true;
-				network::send(master_state.address, "getservers", utils::string::va("S1 %i full empty", PROTOCOL));
-			}
+			for_each_master_server(query_master);
 		}
 
 		void join_server(int, int, const int index)
@@ -307,16 +411,53 @@ namespace server_list
 		return true;
 	}
 
-	bool get_master_server(game::netadr_s& address)
+	void for_each_master_server(const master_callback& callback)
 	{
-		if (dvars::master_server_ip && dvars::master_server_port)
+		for (const auto& master : get_master_servers())
 		{
-			return game::NET_StringToAdr(utils::string::va("%s:%s",
-				dvars::master_server_ip->current.string, dvars::master_server_port->current.string), &address);
-		}
+			std::optional<game::netadr_s> address{};
+			auto resolve = false;
 
-		return game::NET_StringToAdr(utils::string::va("%s:%s",
-			DEFAULT_MASTER_SERVER_IP, DEFAULT_MASTER_SERVER_PORT), &address); //fallback
+			master_addresses.access([&](std::unordered_map<std::string, master_address>& addresses)
+			{
+				auto& entry = addresses[master];
+				address = entry.address;
+				if (!address)
+				{
+					entry.waiting.push_back(callback);
+				}
+
+				const auto age = std::chrono::steady_clock::now() - entry.resolved_at;
+				if (!entry.resolving && (!address || age >= MASTER_ADDRESS_LIFETIME))
+				{
+					entry.resolving = true;
+					resolve = true;
+				}
+			});
+
+			if (resolve)
+			{
+				utils::thread::create_named_thread("Master DNS", resolve_master, master).detach();
+			}
+
+			if (address)
+			{
+				callback(*address);
+			}
+		}
+	}
+
+	bool is_master_server(const game::netadr_s& address)
+	{
+		const auto masters = get_master_servers();
+		return master_addresses.access<bool>([&](const std::unordered_map<std::string, master_address>& addresses)
+		{
+			return std::ranges::any_of(masters, [&](const std::string& master)
+			{
+				const auto entry = addresses.find(master);
+				return entry != addresses.end() && entry->second.address && *entry->second.address == address;
+			});
+		});
 	}
 
 	void handle_info_response(const game::netadr_s& address, const utils::info_string& info)
@@ -385,8 +526,9 @@ namespace server_list
 			{
 				scheduler::once([]()
 				{
-					// add dvars to change destination master server ip/port
-					dvars::master_server_ip = game::Dvar_RegisterString("masterServerIP", DEFAULT_MASTER_SERVER_IP, game::DVAR_FLAG_NONE);
+					// masterServers is a list of host:port, setting masterServerIP uses only that one instead
+					dvars::master_servers = game::Dvar_RegisterString("masterServers", DEFAULT_MASTER_SERVERS, game::DVAR_FLAG_NONE);
+					dvars::master_server_ip = game::Dvar_RegisterString("masterServerIP", "", game::DVAR_FLAG_NONE);
 					dvars::master_server_port = game::Dvar_RegisterString("masterServerPort", DEFAULT_MASTER_SERVER_PORT, game::DVAR_FLAG_NONE);
 				}, scheduler::pipeline::main);
 			}
@@ -407,7 +549,7 @@ namespace server_list
 			network::on("getServersResponse", [](const game::netadr_s& target, const std::string_view& data)
 			{
 				std::lock_guard<std::mutex> _(mutex);
-				if (!master_state.requesting || master_state.address != target)
+				if (!master_state.asked_masters.contains(target))
 				{
 					return;
 				}
@@ -417,7 +559,6 @@ namespace server_list
 				{
 					if (std::memcmp(data.data() + i + 1, "EOT\0\0\0", 6) == 0)
 					{
-						master_state.requesting = false;
 						break;
 					}
 
@@ -426,7 +567,11 @@ namespace server_list
 					std::memcpy(&address.ip[0], data.data() + i + 1, 4);
 					std::memcpy(&address.port, data.data() + i + 5, 2);
 
-					master_state.queued_servers[address] = 0;
+					// another master may have listed it already
+					if (master_state.listed_servers.insert(address).second)
+					{
+						master_state.queued_servers[address] = 0;
+					}
 				}
 			});
 		}

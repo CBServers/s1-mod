@@ -40,6 +40,7 @@ namespace dvars
 	extern game::dvar_t* com_developer;
 	extern game::dvar_t* com_developer_script;
 
+	extern game::dvar_t* master_servers;
 	extern game::dvar_t* master_server_ip;
 	extern game::dvar_t* master_server_port;
 

@@ -15,6 +15,9 @@ namespace network
 	game::netadr_s address_from_string(const std::string& address);
 	std::string address_to_string(const game::netadr_s& address);
 
+	// Blocking DNS lookup, so never on the main thread; empty if it failed.
+	std::string resolve_ipv4(const std::string& host);
+
 	bool is_ip_address(const game::netadr_s& address);
 	bool is_private_ip(const game::netadr_s& address);
 	bool is_valid_public_ip(const game::netadr_s& address);

@@ -133,12 +133,11 @@ namespace bots
 		{
 			bot_names_received = false;
 
-			game::netadr_s master{};
-			if (server_list::get_master_server(master))
+			console::info("Getting bots...\n");
+			server_list::for_each_master_server([](const game::netadr_s& master)
 			{
-				console::info("Getting bots...\n");
 				network::send(master, "getbots");
-			}
+			});
 		}
 	}
 
@@ -189,8 +188,7 @@ namespace bots
 
 			network::on("getbotsResponse", [](const game::netadr_s& target, const std::string_view& data)
 			{
-				game::netadr_s master{};
-				if (server_list::get_master_server(master) && !bot_names_received && target == master)
+				if (!bot_names_received && server_list::is_master_server(target))
 				{
 					const std::string received_data{ data };
 					bot_names = utils::string::split(received_data, '\n');

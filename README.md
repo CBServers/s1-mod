@@ -11,7 +11,7 @@ NOTE: This fork is not affiliated or endorsed by AlterWare. Please do not bug or
 
 ## Changes
 - Remove branding by default (`ui_showBranding`)
-- Add master server IP/Port dvar (`masterServerIP` & `masterServerPort`)
+- Add master server list dvar (`masterServers`), or a single one with `masterServerIP` & `masterServerPort`
 - Add custom texture support with "images" folder (from OG S1x)
 - Send in-game chat as "say/say_team" GSC notifies
 - Fix bug with say commands not always registering

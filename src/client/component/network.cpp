@@ -219,6 +219,24 @@ namespace network
 		return net_adr_to_string(address);
 	}
 
+	std::string resolve_ipv4(const std::string& host)
+	{
+		addrinfo hints{};
+		hints.ai_family = AF_INET;
+		hints.ai_socktype = SOCK_DGRAM;
+
+		addrinfo* result = nullptr;
+		if (getaddrinfo(host.data(), nullptr, &hints, &result) != 0 || !result)
+		{
+			return {};
+		}
+
+		char buffer[INET_ADDRSTRLEN]{};
+		inet_ntop(AF_INET, &reinterpret_cast<sockaddr_in*>(result->ai_addr)->sin_addr, buffer, sizeof(buffer));
+		freeaddrinfo(result);
+		return buffer;
+	}
+
 	bool is_ip_address(const game::netadr_s& address)
 	{
 		return address.type == game::NA_IP;

@@ -38,11 +38,10 @@ namespace dedicated
 				return;
 			}
 
-			game::netadr_s target{};
-			if (server_list::get_master_server(target))
+			server_list::for_each_master_server([](const game::netadr_s& target)
 			{
 				network::send(target, "heartbeat", "S1");
-			}
+			});
 		}
 
 		std::vector<std::string>& get_startup_command_queue()
