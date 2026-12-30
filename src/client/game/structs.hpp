@@ -1147,6 +1147,17 @@ namespace game
 		dvar_limits domain;
 	};
 
+	struct SupplyPackage
+	{
+		unsigned __int64 id;
+		int type;
+		int unk;
+		int eventsUntilCard[2];
+		int state; // 1 waits for its card, 2 to be claimed, 3 can be opened, 4 is being opened
+		int pad;
+	};
+	static_assert(sizeof(SupplyPackage) == 32);
+
 	enum connstate_t
 	{
 		CA_DISCONNECTED = 0x0,

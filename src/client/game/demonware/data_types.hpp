@@ -141,4 +141,122 @@ namespace demonware
 			buffer->read_string(&this->timezone);
 		}
 	};
+
+	class bdUserAccountID final : public bdTaskResult
+	{
+	public:
+		uint64_t user_id{};
+		std::string user_type = "steam"; // Char [10]
+
+		void serialize(byte_buffer* buffer) override
+		{
+			buffer->write_uint64(this->user_id);
+			buffer->write_string(this->user_type);
+		}
+	};
+
+	class bdMarketplaceBalance final : public bdTaskResult
+	{
+	public:
+		uint8_t currency_id{};
+		uint32_t value{};
+
+		void serialize(byte_buffer* buffer) override
+		{
+			buffer->write_byte(static_cast<char>(this->currency_id));
+			buffer->write_uint32(this->value);
+		}
+	};
+
+	class bdMarketplaceCouponBatch final : public bdTaskResult
+	{
+	public:
+		uint32_t coupon_type{};
+		uint64_t batch_id{};
+		uint32_t claimed_count{};
+		uint32_t pending_count{};
+
+		void serialize(byte_buffer* buffer) override
+		{
+			buffer->write_uint32(this->coupon_type);
+			buffer->write_uint64(this->batch_id);
+			buffer->write_uint32(this->claimed_count);
+			buffer->write_uint32(this->pending_count);
+		}
+	};
+
+	class bdMarketplaceCoupon final : public bdTaskResult
+	{
+	public:
+		std::string coupon_id; // Char [25]
+		bdUserAccountID owner;
+		bool claimed{};
+		uint32_t product_id{};
+		uint32_t item_id{};
+		uint32_t item_quantity{};
+		std::string metadata; // Blob [64]
+
+		void serialize(byte_buffer* buffer) override
+		{
+			buffer->write_string(this->coupon_id);
+			this->owner.serialize(buffer);
+			buffer->write_bool(this->claimed);
+			buffer->write_uint32(this->product_id);
+			this->owner.serialize(buffer);
+			buffer->write_uint32(this->item_id);
+			buffer->write_uint32(this->item_quantity);
+			buffer->write_byte(0);
+			buffer->write_uint32(0);
+			buffer->write_int32(0);
+			buffer->write_blob(this->metadata);
+		}
+	};
+
+	class bdMarketplaceProduct final : public bdTaskResult
+	{
+	public:
+		uint32_t product_id{};
+		uint32_t item_id{};
+
+		void serialize(byte_buffer* buffer) override
+		{
+			buffer->write_uint32(this->product_id);
+			buffer->write_blob(std::string{}); // Name [135]
+			buffer->write_blob(std::string{}); // Description [240]
+			buffer->write_blob(std::string{}); // Data [64]
+			buffer->write_uint16(0);
+			buffer->write_uint32(0); // Modification time
+			buffer->write_uint32(1);
+			buffer->write_uint32(this->item_id);
+			buffer->write_uint32(1);
+			buffer->write_uint32(0); // Entitlements
+		}
+	};
+
+	class bdMarketplaceItem final : public bdTaskResult
+	{
+	public:
+		std::optional<bdUserAccountID> owner; // Left out where the message already names the player
+		uint32_t item_id{};
+		uint32_t quantity{};
+		uint32_t mod_date_time{};
+		std::string data; // Blob [64]
+
+		void serialize(byte_buffer* buffer) override
+		{
+			if (this->owner)
+			{
+				this->owner->serialize(buffer);
+			}
+
+			buffer->write_uint32(this->item_id);
+			buffer->write_uint32(this->quantity);
+			buffer->write_uint32(0);
+			buffer->write_blob(this->data);
+			buffer->write_uint32(0xFFFFFFFF); // Expire date
+			buffer->write_int64(0x7FFFFFFFFFFFFFFF); // Expire duration
+			buffer->write_uint16(0); // Collision field
+			buffer->write_uint32(this->mod_date_time);
+		}
+	};
 }

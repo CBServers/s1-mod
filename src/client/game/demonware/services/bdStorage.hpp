@@ -7,6 +7,8 @@ namespace demonware
 	public:
 		bdStorage();
 
+		static std::string get_user_file_path(const std::string& name);
+
 	private:
 		using callback = std::function<std::string()>;
 		using resource_variant = std::variant<std::string, callback>;
@@ -22,6 +24,5 @@ namespace demonware
 		void get_user_file(service_server* server, byte_buffer* buffer) const;
 		void unk13(service_server* server, byte_buffer* buffer) const;
 
-		static std::string get_user_file_path(const std::string& name);
 	};
 }

@@ -3,6 +3,7 @@
 
 #include "../services.hpp"
 #include "../keys.hpp"
+#include "../task_log.hpp"
 
 #include <utils/cryptography.hpp>
 
@@ -22,11 +23,11 @@ namespace demonware
 		this->register_service<bdRichPresence>();
 		this->register_service<bdFacebook>();
 		this->register_service<bdUNK63>();
-		this->register_service<bdUNK80>();
+		this->register_service<bdMarketplace>();
 		this->register_service<bdPresence>();
 		this->register_service<bdMarketingComms>();
 		this->register_service<bdMatchMaking2>();
-		this->register_service<bdMarketing>();
+		this->register_service<bdReward>();
 	};
 
 	void lobby_server::send_reply(reply* data)
@@ -155,6 +156,8 @@ namespace demonware
 
 	void lobby_server::call_service(const uint8_t id, const std::string& data)
 	{
+		log_task(id, data);
+
 		const auto& it = this->services_.find(id);
 
 		if (it != this->services_.end())

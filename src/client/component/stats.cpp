@@ -39,14 +39,20 @@ namespace stats
 			return is_item_locked_hook2.invoke<int>(a1, a2, a3, a4, a5);
 		}
 
-		int is_loot_locked_stub(void* a1)
+		// The game counts supply drops and rank rewards with hidden items; owning those would stop the real rewards
+		bool is_loot_counter(const unsigned int item)
 		{
-			if (cg_unlock_all_loot->current.enabled)
+			return item == 0x100019D || item == 0x100022C || item == 0x100029F || item == 0x10002EA;
+		}
+
+		int is_loot_locked_stub(const unsigned int item)
+		{
+			if (cg_unlock_all_loot->current.enabled && !is_loot_counter(item))
 			{
 				return 0;
 			}
 
-			return is_item_locked_hook3.invoke<int>(a1);
+			return is_item_locked_hook3.invoke<int>(item);
 		}
 
 		int is_item_locked()

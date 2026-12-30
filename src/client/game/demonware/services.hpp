@@ -26,9 +26,9 @@
 #include "services/bdEventLog.hpp"          // 67
 #include "services/bdRichPresence.hpp"      // 68
 //#include "services/bdTitleUtilities2.hpp" // 72
-#include "services/bdUNK80.hpp"
+#include "services/bdMarketplace.hpp"       // 80
 // AccountLinking                           // 86
 #include "services/bdPresence.hpp"          //103
 #include "services/bdMarketingComms.hpp"    //104
 #include "services/bdMatchMaking2.hpp"      //138
-#include "services/bdMarketing.hpp"         //139
+#include "services/bdReward.hpp"            //139

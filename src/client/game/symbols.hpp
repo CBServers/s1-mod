@@ -52,6 +52,13 @@ namespace game
 	WEAK symbol<void(XAssetType type, void (*func)(XAssetHeader, void*), void* inData, bool includeOverride)> DB_EnumXAssets_FastFile{0x14017D7C0, 0x14026EC10};
 	WEAK symbol<void(XAssetType type, void(*func)(XAssetHeader, void*), const void* inData, bool includeOverride)> DB_EnumXAssets_Internal{0x14017D830, 0x14026EC80};
 	WEAK symbol<XAssetEntry*(XAssetType type, const char* name)> DB_FindXAssetEntry{0x14017DBD0, 0x14026F020};
+	WEAK symbol<unsigned int(int challengeId)> LiveStorage_GetChallengeRewardItem{0, 0x1403BAC90};
+	WEAK symbol<unsigned int(unsigned int rarity, int currency)> LootConfig_GetRedeemValue{0, 0x140353C00};
+	WEAK symbol<BOOL()> LootService_IsEnabled{0, 0x140074820};
+	WEAK symbol<void(int controllerIndex, int package, int eventType, bool showCard)> LootService_PresentSupplyPackage{0, 0x1400767A0};
+	WEAK symbol<bool(int controllerIndex, int task, bool onlyKnownDrops)> Inventory_FetchDrops{0, 0x1400686F0};
+	WEAK symbol<void()> Inventory_SendWaitingRequests{0, 0x14006D450};
+	WEAK symbol<const char*(const StringTable* table, int comparisonColumn, const char* value, int valueColumn)> StringTable_Lookup{0, 0x1404B90C0};
 	WEAK symbol<XAssetHeader(XAssetType type, const char *name, int allowCreateDefault)> DB_FindXAssetHeader{0x14017DCA0, 0x14026F0F0};
 	WEAK symbol<const char*(const XAsset* asset)> DB_GetXAssetName{0x140151C00, 0x140240DD0};
 	WEAK symbol<int(XAssetType type)> DB_GetXAssetTypeSize{0x140151C20, 0x140240DF0};
@@ -333,6 +340,7 @@ namespace game
 		WEAK symbol<int> sv_serverId_value{0, 0x1488A9A60};
 
 		WEAK symbol<char> virtualLobby_loaded{0, 0x1417E161D};
+		WEAK symbol<SupplyPackage> supplyPackages{0, 0x1412E2950}; // [12]
 		WEAK symbol<connstate_t> connectionState{0, 0x1417E1690};
 	}
 
