@@ -7,18 +7,23 @@ Big thanks to all the contributors.
 Join us on [Discord](https://cbservers.xyz/discord) for support.  
 Follow the original project on [GitHub](https://github.com/alterware) or [Twitter](https://x.com/alterwaredev).
 
-NOTE: This fork is not affiliated or endorsed by AlterWare. Please do not bug original client maintainers with support requests in regards to this fork.
+NOTE: This fork is not affiliated with or endorsed by AlterWare or X Labs. Please do not bug original client maintainers with support requests in regards to this fork.
 
 ## Changes
-- Remove branding by default (`ui_showBranding`)
+- Add CB Launcher friends to the in-game friends list, with invites and joining
+- Add parties that stay together through lobbies, matches and servers, with privacy settings
+- Let friends join private matches without port forwarding (NAT hole punching)
+- Show your game on Discord through CB Launcher, with invites and join requests
+- Support the 2026 Steam game files
+- Bring back supply drops and the armory, with drops earned by playing
 - Add master server list dvar (`masterServers`), or a single one with `masterServerIP` & `masterServerPort`
+- Add language selection with `localization.txt`
 - Add custom texture support with "images" folder (from OG S1x)
-- Send in-game chat as "say/say_team" GSC notifies
-- Fix bug with say commands not always registering
-- Add GSC methods for IO
+- Add OG MW2 mechanics with `pm_improvedMechanics` dvar (thanks to plugwalker47)
+- Add dvar to turn off out of bounds barriers (`bg_disableBarrierClips`)
+- Add GSC methods for IO, and "say/say_team" chat notifies
 - Fix killcam slowdown (thanks to Joelrau h1 fix)
-- Fix in-game scoreboard not showing sometimes
-- Fix connection attempt if server has password and password is not set
+- Remove in-game branding by default (`ui_showBranding`)
 - Use shared CB GUID keys
 
 ## Build
