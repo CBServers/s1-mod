@@ -1079,6 +1079,7 @@ namespace game
 		DVAR_FLAG_CHEAT = 0x4,
 		DVAR_FLAG_REPLICATED = 0x8,
 		DVAR_FLAG_SCRIPTINFO = 0x10,
+		DVAR_FLAG_USERINFO = 0x200,
 		DVAR_FLAG_SERVERINFO = 0x400,
 		DVAR_FLAG_WRITE = 0x800,
 		DVAR_FLAG_READ = 0x2000,
@@ -1772,6 +1773,38 @@ namespace game
 		};
 
 		static_assert(sizeof(gentity_s) == 0x2E0);
+
+		struct hudelem_s
+		{
+			char __pad0[28];
+			int type; // 28, 0 when the element is free
+			char __pad1[32];
+			int label; // 64
+			char __pad2[64];
+			int text; // 132
+			char __pad3[36];
+		};
+
+		static_assert(offsetof(hudelem_s, label) == 64);
+		static_assert(offsetof(hudelem_s, text) == 132);
+		static_assert(sizeof(hudelem_s) == 172);
+
+		struct game_hudelem_s
+		{
+			hudelem_s elem;
+			char __pad0[16];
+		};
+
+		static_assert(sizeof(game_hudelem_s) == 188);
+
+		struct agent_s
+		{
+			char __pad0[20592];
+			int name; // 20592
+			char __pad1[508];
+		};
+
+		static_assert(sizeof(agent_s) == 21104);
 
 		struct playerState_s
 		{

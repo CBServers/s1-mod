@@ -329,6 +329,8 @@ namespace game
 	namespace mp
 	{
 		WEAK symbol<gentity_s> g_entities{0, 0x144758C70};
+		WEAK symbol<game_hudelem_s> g_hudelems{0, 0x144729C40}; // [1024]
+		WEAK symbol<agent_s*> g_agents{0, 0x144959790}; // [24]
 		WEAK symbol<client_t> svs_clients{0, 0x1496C4B10};
 		WEAK symbol<int> svs_numclients{0, 0x1496C4B0C};
 
@@ -338,6 +340,8 @@ namespace game
 		WEAK symbol<int> ping{0, 0x1417E6A84};
 
 		WEAK symbol<int> sv_serverId_value{0, 0x1488A9A60};
+		WEAK symbol<scr_string_t> sv_emptyConfigString{0, 0x14AC78F20};
+		WEAK symbol<scr_string_t> sv_configstrings{0, 0x14AC78F24}; // [5219]
 
 		WEAK symbol<char> virtualLobby_loaded{0, 0x1417E161D};
 		WEAK symbol<SupplyPackage> supplyPackages{0, 0x1412E2950}; // [12]
