@@ -12,6 +12,9 @@ namespace party_follow
 
 	bool is_on_dedicated_server();
 
+	// Whether leaving this match alone leaves the party: a member where the leader is, a leader who leaves members behind.
+	bool leaves_party();
+
 	// What the pause menu does when a player leaves without ending the party.
 	void leave_match();
 

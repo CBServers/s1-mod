@@ -9,6 +9,7 @@
 #include "component/scheduler.hpp"
 #include "component/toast.hpp"
 #include "follow.hpp"
+#include "lobby.hpp"
 #include "native.hpp"
 
 #include "game/ui_scripting/execution.hpp"
@@ -46,6 +47,7 @@ namespace party_follow
 			bool active{};
 			steady_clock::time_point last_sent{};
 			std::optional<steady_clock::time_point> in_menus_since{};
+			std::unordered_set<uint64_t> members_here{}; // who followed and has not been back in the menus since
 		};
 
 		// Members still on the server we left are asked to leave too.
@@ -77,6 +79,7 @@ namespace party_follow
 
 		std::unordered_map<uint64_t, steady_clock::time_point> away_members;
 		std::optional<steady_clock::time_point> away_leader;
+		std::optional<game::netadr_s> leader_server; // where the leader is, until they are back in the menus
 
 		bool is_member()
 		{
@@ -263,6 +266,23 @@ namespace party_follow
 			}
 		}
 
+		void forget_gone_members()
+		{
+			if (!leading)
+			{
+				return;
+			}
+
+			const auto* party = game::g_partyData.get();
+			std::erase_if(leading->members_here, [party](const uint64_t xuid)
+			{
+				return !away_members.contains(xuid) || std::ranges::none_of(party->partyMembers, [xuid](const auto& member)
+				{
+					return member.status && member.xuid == xuid;
+				});
+			});
+		}
+
 		// The engine counts silence as gone after 25 seconds while the party is awake.
 		void keep_away_players()
 		{
@@ -276,6 +296,14 @@ namespace party_follow
 			if (away_leader && is_over(*away_leader))
 			{
 				away_leader.reset();
+			}
+
+			forget_gone_members();
+			if (native_party::is_leading_party())
+			{
+				// Out of the old party: whoever joins it again follows again.
+				leader_server.reset();
+				handled_id.clear();
 			}
 
 			auto* party = game::g_partyData.get();
@@ -359,6 +387,26 @@ namespace party_follow
 			else if (is_from_leader(from))
 			{
 				away_leader = data == "1" ? std::make_optional(now) : std::nullopt;
+				if (!away_leader)
+				{
+					leader_server.reset();
+				}
+			}
+		}
+
+		// A member is on the server we lead the party to.
+		void handle_here(const game::netadr_s& from, const std::string& data)
+		{
+			if (!leading || data != leading->id || !native_party::is_leading_party())
+			{
+				return;
+			}
+
+			const auto* party = game::g_partyData.get();
+			const auto index = native_party::find_member(party, from);
+			if (index >= 0 && index != party->currentHost.hostNum)
+			{
+				leading->members_here.insert(party->partyMembers[index].xuid);
 			}
 		}
 
@@ -373,15 +421,22 @@ namespace party_follow
 			const auto id = info.get("id");
 			const auto server = read_server(info.get("server"), from);
 			const auto password = read_password(info.get("password"));
-			if (id.size() != ID_LENGTH || id == handled_id || !server || !password
+			if (id.size() != ID_LENGTH || !server || !password
 				|| std::atoi(info.get("mode").data()) != game::Com_GetCurrentCoDPlayMode())
 			{
 				return;
 			}
 
+			leader_server = server;
 			if (is_on_server(*server))
 			{
 				handled_id = id;
+				native_party::send_to_party("partyHere", id);
+				return;
+			}
+
+			if (id == handled_id)
+			{
 				return;
 			}
 
@@ -581,6 +636,22 @@ namespace party_follow
 		return dedicated_server && is_on_server(*dedicated_server);
 	}
 
+	bool leaves_party()
+	{
+		if (party_lobby::is_in_leaders_match())
+		{
+			return true;
+		}
+
+		if (!is_on_dedicated_server())
+		{
+			return false;
+		}
+
+		return native_party::is_leading_party() ? leading && !leading->members_here.empty()
+			: is_member() && away_leader && leader_server && is_on_server(*leader_server);
+	}
+
 	void leave_match()
 	{
 		command::execute("xstopparty");
@@ -615,6 +686,7 @@ namespace party_follow
 			utils::hook::call(0x140209CB6, start_party_after_kick_stub);
 
 			network::on("partyServer", handle_server);
+			network::on("partyHere", handle_here);
 			network::on("partyReturn", handle_return);
 			network::on("partyAway", handle_away);
 

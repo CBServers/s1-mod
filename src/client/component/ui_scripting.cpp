@@ -10,6 +10,7 @@
 #include "console.hpp"
 #include "game_module.hpp"
 #include "fps.hpp"
+#include "party/follow.hpp"
 #include "party/lobby.hpp"
 #include "party/privacy.hpp"
 #include "party/relaunch.hpp"
@@ -201,7 +202,7 @@ namespace ui_scripting
 			party_table["setlimit"] = party_privacy::menu::set_limit;
 			party_table["getlowestlimit"] = party_privacy::menu::get_lowest_limit;
 			party_table["gethighestlimit"] = party_privacy::menu::get_highest_limit;
-			party_table["isinleadersmatch"] = party_lobby::is_in_leaders_match;
+			party_table["leavesparty"] = party_follow::leaves_party;
 			party_table["ishostingothers"] = party_lobby::is_hosting_others;
 		}
 
