@@ -233,7 +233,7 @@ namespace auth
 
 			if (!native_party::may_enter(*from))
 			{
-				console::info("[party] refused a connect from %s\n", network::net_adr_to_string(*from));
+				console::info("[party] refused a connect from %s\n", network::address_for_log(*from).data());
 				network::send(*from, "error", "This match is not open to you. Ask the host for an invite.", '\n');
 				return;
 			}

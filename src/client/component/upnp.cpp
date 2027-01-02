@@ -185,7 +185,7 @@ namespace upnp
 							}
 
 							console::info("[upnp] mapped UDP port %hu -> %s (WAN IP %s)\n", port, lan_ip.data(),
-								wan_ip.empty() ? "unknown" : wan_ip.data());
+								wan_ip.empty() ? "unknown" : network::address_for_log(wan_ip).data());
 							mapped = true;
 						}
 					}
@@ -265,7 +265,7 @@ namespace upnp
 			}
 
 			console::warn("[upnp] router WAN IP %s != observed public IP %s (CGNAT/double NAT?); dropping useless mapping\n",
-				external_ip.data(), ip.data());
+				network::address_for_log(external_ip).data(), network::address_for_log(ip).data());
 			mapping_rejected = true;
 			port = mapped_port;
 			mapped_port = 0;

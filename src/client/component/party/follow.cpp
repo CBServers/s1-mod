@@ -196,7 +196,7 @@ namespace party_follow
 				if (!leading->active)
 				{
 					leading->active = true;
-					console::info("[party] on %s, the party follows\n", network::net_adr_to_string(leading->server));
+					console::info("[party] on %s, the party follows\n", network::address_for_log(leading->server).data());
 				}
 
 				if (now - leading->last_sent >= SEND_INTERVAL)
@@ -395,7 +395,7 @@ namespace party_follow
 			{
 				if (std::exchange(announced_id, id) != id)
 				{
-					console::info("[party] the leader joined %s, following once back in the menus\n", network::net_adr_to_string(*server));
+					console::info("[party] the leader joined %s, following once back in the menus\n", network::address_for_log(*server).data());
 					toast::show("PARTY", "The leader joined " + hostname, "You follow when you leave this match");
 				}
 				return;
@@ -413,7 +413,7 @@ namespace party_follow
 				game::Dvar_SetFromStringByNameFromSource("password", password->data(), game::DVAR_SOURCE_INTERNAL);
 			}
 
-			console::info("[party] following the leader to %s\n", network::net_adr_to_string(*server));
+			console::info("[party] following the leader to %s\n", network::address_for_log(*server).data());
 			toast::show("PARTY", "Following the leader", hostname);
 			party::connect(*server);
 		}

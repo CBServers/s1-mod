@@ -410,7 +410,7 @@ namespace nat
 
 			if (is_own_address(address) || is_rejected(attempt, address))
 			{
-				console::info("[nat] ignoring own-address candidate %s\n", network::address_to_string(address).data());
+				console::info("[nat] ignoring own-address candidate %s\n", network::address_for_log(address).data());
 				return;
 			}
 
@@ -448,7 +448,7 @@ namespace nat
 			const auto target = network::address_from_string(address);
 			if (!network::is_connectable_address(target))
 			{
-				console::error("[nat] refusing to connect to unconnectable address %s\n", address.data());
+				console::error("[nat] refusing to connect to unconnectable address %s\n", network::address_for_log(address).data());
 				return;
 			}
 
@@ -459,7 +459,7 @@ namespace nat
 				return;
 			}
 
-			console::info("[nat] connecting to %s\n", address.data());
+			console::info("[nat] connecting to %s\n", network::address_for_log(address).data());
 			// party::connect directly; skips a command-buffer round trip.
 			party::connect(target);
 
@@ -589,7 +589,7 @@ namespace nat
 					// Whoever leads a party has to confirm the token, or this would go round the party's privacy.
 					if (!punch.fallback_address.empty() && !native_party::is_enabled())
 					{
-						console::info("[nat] no direct path; trying fallback %s\n", punch.fallback_address.data());
+						console::info("[nat] no direct path; trying fallback %s\n", network::address_for_log(punch.fallback_address).data());
 						issue_connect(punch.fallback_address);
 					}
 					else
@@ -874,7 +874,7 @@ namespace nat
 		}
 
 		console::info("[nat] %s answered with our own xuid (hairpin to our own port); resuming punch\n",
-			network::address_to_string(target).data());
+			network::address_for_log(target).data());
 
 		punch.rejected.push_back(target);
 		std::erase_if(punch.candidates, [&](const game::netadr_s& candidate)
@@ -910,7 +910,7 @@ namespace nat
 		punch.next_rendezvous_retry = std::chrono::steady_clock::now() + 1s;
 
 		console::info("[nat] joining token=%s (fallback=%s)\n", for_log(token).data(),
-			fallback_address.empty() ? "none" : fallback_address.data());
+			fallback_address.empty() ? "none" : network::address_for_log(fallback_address).data());
 		send_punch_round(punch);
 		send_to_rendezvous("privJoin", token);
 	}
@@ -1045,7 +1045,7 @@ namespace nat
 				if (host_punch.active && host_punch.token == token && !is_own_address(from))
 				{
 					host_punch.active = false;
-					console::info("[nat] host path open to %s\n", network::address_to_string(from).data());
+					console::info("[nat] host path open to %s\n", network::address_for_log(from).data());
 					return;
 				}
 
@@ -1057,7 +1057,7 @@ namespace nat
 				// Candidates fed before the rendezvous reflected our endpoint slip past add_candidate.
 				if (is_own_address(from) || is_rejected(punch, from))
 				{
-					console::info("[nat] ignoring punchAck from own address %s\n", network::address_to_string(from).data());
+					console::info("[nat] ignoring punchAck from own address %s\n", network::address_for_log(from).data());
 					return;
 				}
 
@@ -1065,7 +1065,7 @@ namespace nat
 				punch.active = false;
 
 				const auto endpoint = network::address_to_string(from);
-				console::info("[nat] direct path open to %s\n", endpoint.data());
+				console::info("[nat] direct path open to %s\n", network::address_for_log(endpoint).data());
 				issue_connect(endpoint);
 			});
 

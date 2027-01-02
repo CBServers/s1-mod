@@ -219,6 +219,23 @@ namespace network
 		return net_adr_to_string(address);
 	}
 
+	std::string address_for_log(const std::string& address)
+	{
+		const auto dot = address.find('.');
+		if (dot == std::string::npos || game::environment::is_dedi())
+		{
+			return address;
+		}
+
+		const auto port = address.find(':');
+		return address.substr(0, dot) + "..." + (port == std::string::npos ? "" : address.substr(port));
+	}
+
+	std::string address_for_log(const game::netadr_s& address)
+	{
+		return address_for_log(address_to_string(address));
+	}
+
 	std::string resolve_ipv4(const std::string& host)
 	{
 		addrinfo hints{};

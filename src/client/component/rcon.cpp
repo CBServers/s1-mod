@@ -179,7 +179,7 @@ namespace rcon
 					const auto pos = message.find_first_of(" ");
 					if (pos == std::string::npos)
 					{
-						console::info("Invalid RCon request from %s\n", network::net_adr_to_string(addr));
+						console::info("Invalid RCon request from %s\n", network::address_for_log(addr).data());
 						return;
 					}
 

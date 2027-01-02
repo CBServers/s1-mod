@@ -190,7 +190,7 @@ namespace native_party
 				party_route::resolve(address);
 				console::info("  %i%s: %.32s, id %llX, state %i, address %s (number %i)\n", index,
 					index == party->currentHost.hostNum ? " (leader)" : "", member.gamertag, member.xuid, member.status,
-					network::net_adr_to_string(address), address.addrHandleIndex);
+					network::address_for_log(address).data(), address.addrHandleIndex);
 			}
 		}
 
@@ -209,10 +209,9 @@ namespace native_party
 			console::info("online %i\n", game::dwIsNetOnline());
 
 			const auto own = party_route::get_own_address();
-			const std::string raw(reinterpret_cast<const char*>(own.addrBuff), sizeof(own.addrBuff));
-			console::info("own address: %s\n", utils::string::dump_hex(raw, "").data());
-			console::info("own address: first local %s, public %s, flag %u\n", endpoint_to_string(own.addrBuff).data(),
-				endpoint_to_string(&own.addrBuff[30]).data(), own.addrBuff[36]);
+			console::info("own address: first local %s, public %s, flag %u\n",
+				network::address_for_log(endpoint_to_string(own.addrBuff)).data(),
+				network::address_for_log(endpoint_to_string(&own.addrBuff[30])).data(), own.addrBuff[36]);
 		}
 
 		std::optional<int> read_refusal(const game::msg_t* message, const int offset)
@@ -234,7 +233,7 @@ namespace native_party
 			if (reason && game::g_partyAtomicJoinInfo->state != JOIN_IDLE)
 			{
 				last_refusal = *reason;
-				console::warn("[party] %s refused the join: reason %i, %s\n", network::net_adr_to_string(*from), *reason,
+				console::warn("[party] %s refused the join: reason %i, %s\n", network::address_for_log(*from).data(), *reason,
 					get_refusal_text(*reason));
 			}
 
@@ -252,7 +251,7 @@ namespace native_party
 				if (now - last_print > 1s)
 				{
 					last_print = now;
-					console::info("[party] refused %s: reason %i, %s\n", network::net_adr_to_string(*address), *reason,
+					console::info("[party] refused %s: reason %i, %s\n", network::address_for_log(*address).data(), *reason,
 						get_refusal_text(*reason));
 				}
 			}
@@ -434,7 +433,7 @@ namespace native_party
 			join.challenge = utils::cryptography::random::get_challenge();
 			join.deadline = std::chrono::steady_clock::now() + INFO_TIMEOUT;
 
-			console::info("[party] asking %s for its party\n", network::net_adr_to_string(host));
+			console::info("[party] asking %s for its party\n", network::address_for_log(host).data());
 			send_join_request();
 		}
 
@@ -526,7 +525,7 @@ namespace native_party
 			}
 
 			party_route::add(address, from);
-			console::info("[party] %s may join our party\n", network::net_adr_to_string(from));
+			console::info("[party] %s may join our party\n", network::address_for_log(from).data());
 			return true;
 		}
 
@@ -549,7 +548,7 @@ namespace native_party
 		void leave_match_and_join()
 		{
 			const auto attempt = std::exchange(join, {});
-			console::info("[party] leaving the match to join %s\n", network::net_adr_to_string(attempt.host));
+			console::info("[party] leaving the match to join %s\n", network::address_for_log(attempt.host).data());
 
 			wait_for_lobby(attempt.host, attempt.token, attempt.fallback);
 			join.left_match = true;
@@ -567,7 +566,7 @@ namespace native_party
 			}
 
 			const auto attempt = std::exchange(join, {});
-			console::info("[party] %s is in a match, joining it\n", network::net_adr_to_string(attempt.host));
+			console::info("[party] %s is in a match, joining it\n", network::address_for_log(attempt.host).data());
 
 			party::connect(attempt.host);
 			if (!attempt.token.empty())
@@ -931,7 +930,7 @@ namespace native_party
 				join = {};
 				last_refusal = 0;
 
-				console::info("[party] joining the party at %s\n", network::net_adr_to_string(from));
+				console::info("[party] joining the party at %s\n", network::address_for_log(from).data());
 				party_route::add(session.hostAddress, from);
 				game::PartyAtomic_AcceptInviteMP(0, &session, 1);
 			});

@@ -15,6 +15,10 @@ namespace network
 	game::netadr_s address_from_string(const std::string& address);
 	std::string address_to_string(const game::netadr_s& address);
 
+	// Like "84...:28960", as players share their logs. In full on a dedicated server.
+	std::string address_for_log(const std::string& address);
+	std::string address_for_log(const game::netadr_s& address);
+
 	// Blocking DNS lookup, so never on the main thread; empty if it failed.
 	std::string resolve_ipv4(const std::string& host);
 
